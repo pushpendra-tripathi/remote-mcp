@@ -1,0 +1,43 @@
+"""Shared lifespan: env validation, pooled httpx client, FastMCP session manager."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+import httpx
+from starlette.applications import Starlette
+
+from {{ project_slug }} import env as pkg_env
+
+logger = logging.getLogger(__name__)
+
+
+def make_combined_lifespan(mcp_app: Any):
+    """Build Starlette lifespan running env validation, HTTP pool, and FastMCP lifespan."""
+
+    @asynccontextmanager
+    async def lifespan(app: Starlette) -> AsyncIterator[None]:
+        pkg_env.validate()
+        async with httpx.AsyncClient(
+            base_url=pkg_env.api_base_url(),
+            timeout=httpx.Timeout(pkg_env.http_timeout_seconds()),
+            limits=httpx.Limits(
+                max_connections=pkg_env.http_max_connections(),
+                max_keepalive_connections=pkg_env.http_max_keepalive(),
+            ),
+            headers={
+                "User-Agent": pkg_env.user_agent(),
+                "Accept": "application/json",
+            },
+            follow_redirects=False,
+        ) as client:
+            app.state.http_client = client
+            logger.info("HTTP client pool initialized (auth_mode=%s)", pkg_env.auth_mode())
+            async with mcp_app.lifespan(app):
+                yield
+            logger.info("MCP server shutting down cleanly.")
+
+    return lifespan

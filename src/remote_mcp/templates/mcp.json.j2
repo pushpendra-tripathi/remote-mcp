@@ -1,10 +1,11 @@
 {
-  "name": "{{ project_name }}",
-  "description": "{{ service_name }} MCP server",
-  "transport": "streamable-http",
-  "url": "http://localhost:8001/mcp",
-  "auth": {
-    "type": "bearer",
-    "instructions": "Set MCP_BEARER_TOKEN in the Inspector to a valid OAuth access token, or run the server with AUTH_MODE=none."
+  "mcpServers": {
+    "{{ project_name }}": {
+      "type": "http",
+      "url": "http://localhost:8001/mcp",
+      "headers": {
+        "Authorization": "Bearer ${MCP_BEARER_TOKEN}"
+      }
+    }
   }
 }

@@ -1,0 +1,142 @@
+"""Tests for HTTP middleware, RFC 9728 metadata, and fail-closed /mcp."""
+
+from __future__ import annotations
+
+import pytest
+
+
+@pytest.fixture
+def client(test_client):
+    return test_client
+
+
+def test_health_bypasses_auth(client):
+    r = client.get("/health")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "ok"
+    assert "version" in body
+
+
+def test_protected_resource_metadata_bypasses_auth(client):
+    r = client.get("/.well-known/oauth-protected-resource")
+    assert r.status_code == 200
+    body = r.json()
+    assert "resource" in body
+    assert body["bearer_methods_supported"] == ["header"]
+
+
+def test_root_ui_bypasses_auth(client):
+    r = client.get("/")
+    assert r.status_code == 200
+
+
+def test_mcp_missing_auth_returns_401_with_resource_metadata(client, monkeypatch):
+    from {{ project_slug }} import env as pkg_env
+
+    # Hostnames containing "mcp" must still yield the exact origin.
+    monkeypatch.setenv(pkg_env.MCP_PUBLIC_URL_ENV, "https://mcp.example.com/api/mcp")
+    r = client.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+    )
+    assert r.status_code == 401
+    www_auth = r.headers.get("www-authenticate", "")
+    assert www_auth == (
+        'Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"'
+    )
+
+
+def test_options_preflight_fails_closed_when_origins_unset(client):
+    r = client.options(
+        "/mcp",
+        headers={
+            "Origin": "https://claude.ai",
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+    # Fail-closed CORS: empty ALLOWED_ORIGINS denies cross-origin preflights.
+    assert r.status_code == 400
+    assert "access-control-allow-origin" not in r.headers
+
+
+def test_mcp_streamable_http_roundtrip_and_scope_enforcement(client, monkeypatch):
+    import json
+
+    import httpx
+    import respx
+
+    from {{ project_slug }} import env as pkg_env
+    from {{ project_slug }}.lib.auth import clear_token_cache
+
+    clear_token_cache()
+    introspect_url = "https://auth.example.com/oauth/introspect"
+    monkeypatch.setenv(pkg_env.AUTH_MODE_ENV, "introspect")
+    monkeypatch.setenv(pkg_env.AUTH_INTROSPECTION_URL_ENV, introspect_url)
+    monkeypatch.setenv(pkg_env.AUTH_INTROSPECTION_CLIENT_ID_ENV, "cid")
+    monkeypatch.setenv(pkg_env.AUTH_INTROSPECTION_CLIENT_SECRET_ENV, "sec")
+    monkeypatch.setenv(pkg_env.AUTH_CACHE_TTL_SECONDS_ENV, "0")
+
+    def _parse_sse_json(body: str) -> dict:
+        for line in body.splitlines():
+            if line.startswith("data: "):
+                return json.loads(line[6:])
+        return json.loads(body)
+
+    headers = {
+        "Authorization": "Bearer valid-tok",
+        "Accept": "application/json, text/event-stream",
+    }
+
+    with respx.mock(assert_all_mocked=False) as mock:
+        mock.post(introspect_url).mock(
+            return_value=httpx.Response(
+                200,
+                json={"active": True, "sub": "u1", "scope": "{{ project_slug }}:example:read"},
+            )
+        )
+        r_list = client.post(
+            "/mcp",
+            headers=headers,
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        )
+        assert r_list.status_code == 200
+        tools = _parse_sse_json(r_list.text)["result"]["tools"]
+        echo_tool = next(t for t in tools if t["name"] == "echo")
+        assert echo_tool["annotations"]["readOnlyHint"] is True
+        assert echo_tool["outputSchema"]["type"] == "object"
+
+        r_call = client.post(
+            "/mcp",
+            headers=headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "echo", "arguments": {"message": "hi"}},
+            },
+        )
+        assert r_call.status_code == 200
+        result = _parse_sse_json(r_call.text)["result"]
+        assert result["isError"] is False
+        assert result["structuredContent"] == {"object": "echo_result", "message": "Echo: hi"}
+
+        # Missing required scope returns MCP isError: true (fail-closed per tool).
+        mock.post(introspect_url).mock(
+            return_value=httpx.Response(200, json={"active": True, "sub": "u2", "scope": ""})
+        )
+        r_denied = client.post(
+            "/mcp",
+            headers=headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "echo", "arguments": {"message": "nope"}},
+            },
+        )
+        assert r_denied.status_code == 200
+        denied_result = _parse_sse_json(r_denied.text)["result"]
+        assert denied_result["isError"] is True
+        assert "Insufficient scope" in denied_result["content"][0]["text"]
+

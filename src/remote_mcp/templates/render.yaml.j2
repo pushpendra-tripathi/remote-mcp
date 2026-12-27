@@ -1,5 +1,4 @@
-# Render Blueprint — deploys {{ service_name }} MCP.
-# Docs: https://render.com/docs/blueprint-spec
+# Render Blueprint — deploys {{ service_name }} MCP (stateless Streamable HTTP).
 services:
   - type: web
     name: {{ project_name }}
@@ -7,6 +6,8 @@ services:
     plan: starter
     healthCheckPath: /health
     envVars:
+      - key: ENV
+        value: production
       - key: HOST
         value: 0.0.0.0
       - key: PORT
@@ -17,11 +18,29 @@ services:
         sync: false
       - key: MCP_PUBLIC_URL
         sync: false
-      - key: OAUTH_ISSUER_URL
+      - key: AUTH_MODE
+        value: "{{ auth_mode }}"
+      - key: AUTH_ISSUER_URL
         sync: false
-      - key: AUTH_PROBE_ENABLED
-        value: "true"
+{%- if auth_mode == "introspect" %}
+      - key: AUTH_INTROSPECTION_URL
+        sync: false
+      - key: AUTH_INTROSPECTION_CLIENT_ID
+        sync: false
+      - key: AUTH_INTROSPECTION_CLIENT_SECRET
+        sync: false
+{%- elif auth_mode == "jwt" %}
+      - key: AUTH_JWKS_URL
+        sync: false
+{%- elif auth_mode == "passthrough" %}
+      - key: AUTH_PROBE_PATH
+        value: /health/
+      - key: AUTH_PASSTHROUGH_SCOPES
+        sync: false
+{%- endif %}
+      - key: ALLOW_WRITES
+        value: "false"
       - key: TELEMETRY_HASH_SALT
         generateValue: true
       - key: ALLOWED_ORIGINS
-        value: "https://claude.ai,https://chatgpt.com,https://cursor.sh"
+        value: ""

@@ -1,0 +1,9 @@
+"""{{ service_name }} remote MCP server package.
+
+Single permitted side effect in root __init__.py (single environment warehouse):
+load .env from the checkout root once before any submodule reads environment.
+"""
+
+from {{ project_slug }}.env import load_repo_env
+
+load_repo_env()

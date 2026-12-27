@@ -1,0 +1,16 @@
+"""Example domain records and pure computation (no transport, no env)."""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, Field
+
+
+class EchoRequest(BaseModel):
+    """Parsed external input for echo."""
+
+    message: str = Field(..., min_length=1, max_length=1000, description="Message to echo back.")
+
+
+def compute_echo(req: EchoRequest) -> str:
+    """Pure computation over parsed input."""
+    return f"Echo: {req.message}"

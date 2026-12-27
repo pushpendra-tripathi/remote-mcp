@@ -1,0 +1,76 @@
+"""Check that environment variables are read only in src/{{ project_slug }}/env.py.
+
+Stdlib-only, read-only, exit-code-pure (deterministic enforcement of the
+single environment warehouse principle).
+"""
+
+from __future__ import annotations
+
+import ast
+import sys
+from pathlib import Path
+
+_FORBIDDEN_OS_NAMES = {"environ", "environb", "getenv", "getenvb"}
+_ENV_MODULE = Path("src/{{ project_slug }}/env.py")
+
+
+def findings(root: Path) -> list[str]:
+    """Return human-readable findings at file:line. Empty list means clean."""
+    pkg_dir = root / "src" / "{{ project_slug }}"
+    if not pkg_dir.exists():
+        return [f"{pkg_dir}: package directory not found"]
+
+    allowed = (root / _ENV_MODULE).resolve()
+    issues: list[str] = []
+
+    for path in sorted(pkg_dir.rglob("*.py")):
+        if path.resolve() == allowed:
+            continue
+        source = path.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(path))
+        rel = path.relative_to(root)
+
+        os_aliases = {"os"}
+        dotenv_aliases = {"dotenv"}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "os":
+                        os_aliases.add(alias.asname or alias.name)
+                    elif alias.name == "dotenv":
+                        dotenv_aliases.add(alias.asname or alias.name)
+                        issues.append(f"{rel}:{node.lineno}: dotenv import outside env.py")
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                if node.module == "os":
+                    for alias in node.names:
+                        if alias.name in _FORBIDDEN_OS_NAMES:
+                            issues.append(f"{rel}:{node.lineno}: from os import {alias.name} outside env.py")
+                elif node.module == "dotenv":
+                    issues.append(f"{rel}:{node.lineno}: dotenv import outside env.py")
+            elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                if node.value.id in os_aliases and node.attr in _FORBIDDEN_OS_NAMES:
+                    issues.append(f"{rel}:{node.lineno}: {node.value.id}.{node.attr} access outside env.py")
+                elif node.value.id in dotenv_aliases and node.attr == "load_dotenv":
+                    issues.append(f"{rel}:{node.lineno}: load_dotenv used outside env.py")
+            elif isinstance(node, ast.Name) and node.id == "load_dotenv":
+                issues.append(f"{rel}:{node.lineno}: load_dotenv used outside env.py")
+
+    return issues
+
+
+def main(argv: list[str] | None = None) -> int:
+    root = Path(argv[0]) if argv else Path(".")
+    issues = findings(root.resolve())
+    for item in issues:
+        print(item)
+    if issues:
+        print(f"\ncheck_env: fail ({len(issues)} issue(s))")
+        return 1
+    print("check_env: pass")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

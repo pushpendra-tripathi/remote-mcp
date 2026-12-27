@@ -1,0 +1,53 @@
+"""Tests for structured stdout telemetry and honest token hashing."""
+
+from __future__ import annotations
+
+import json
+
+from {{ project_slug }} import env as pkg_env
+from {{ project_slug }}.lib.telemetry import TelemetryEvent, hash_token, record_event
+
+
+def test_hash_token_uses_hmac_when_salt_set(monkeypatch):
+    monkeypatch.setenv(pkg_env.TELEMETRY_HASH_SALT_ENV, "super-secret-salt-value")
+    h1 = hash_token("Bearer tok-123")
+    h2 = hash_token("tok-123")
+    assert h1 == h2
+    assert len(h1) == 16
+    assert "tok-123" not in h1
+    assert h1 != hash_token("Bearer tok-456")
+
+
+def test_hash_token_never_unsalted_sha256(monkeypatch):
+    monkeypatch.delenv(pkg_env.TELEMETRY_HASH_SALT_ENV, raising=False)
+    assert hash_token("Bearer tok-123") == "unsalted-disabled"
+
+
+def test_hash_token_anonymous_when_empty():
+    assert hash_token(None) == "anonymous"
+    assert hash_token("") == "anonymous"
+    assert hash_token("Bearer ") == "anonymous"
+
+
+def test_event_json_excludes_none_fields():
+    event = TelemetryEvent(event_type="tool_call", user_id="abc", tool_name="echo")
+    parsed = json.loads(event.model_dump_json(exclude_none=True))
+    assert parsed["event_type"] == "tool_call"
+    assert "latency_ms" not in parsed
+
+
+def test_record_event_enabled_emits_json(monkeypatch, capsys):
+    monkeypatch.setenv(pkg_env.TELEMETRY_ENABLED_ENV, "true")
+    record_event(TelemetryEvent(event_type="auth_failure", user_id="abc"))
+    captured = capsys.readouterr()
+    parsed = json.loads(captured.out.strip())
+    assert parsed["event_type"] == "auth_failure"
+    assert parsed["user_id"] == "abc"
+
+
+def test_record_event_disabled_emits_nothing(monkeypatch, capsys):
+    monkeypatch.setenv(pkg_env.TELEMETRY_ENABLED_ENV, "false")
+    record_event(TelemetryEvent(event_type="auth_failure", user_id="abc"))
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == ""

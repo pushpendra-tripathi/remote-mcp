@@ -1,0 +1,24 @@
+"""{{ vertical_name }} orchestration cut vertex (returns Stripe-form JSON TypedDict)."""
+
+from __future__ import annotations
+
+from typing import Literal, TypedDict
+
+from {{ project_slug }}.{{ vertical_name }}.lib import (
+    {{ vertical_class }}Request,
+    compute_{{ vertical_name }},
+)
+
+
+class {{ vertical_class }}Result(TypedDict):
+    """Stripe-form result for {{ vertical_name }}."""
+
+    object: Literal["{{ vertical_name }}_result"]
+    value: str
+
+
+def {{ vertical_name }}(query: str) -> {{ vertical_class }}Result:
+    """Orchestrate {{ vertical_name }}. Replace with your domain/API calls."""
+    req = {{ vertical_class }}Request(query=query)
+    data = compute_{{ vertical_name }}(req)
+    return {"object": "{{ vertical_name }}_result", "value": data["value"]}

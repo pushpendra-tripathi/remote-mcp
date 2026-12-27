@@ -79,20 +79,37 @@ def test_no_manifest_raises(tmp_path):
 
 
 def test_cli_exit_codes_and_json(tmp_path):
-    proj = project_with_manifest(tmp_path)
+    proj = tmp_path / "demo-doc"
+    assert runner.invoke(app, ["new", "demo-doc", "--yes", "--into", str(proj)]).exit_code == 0
+    target = proj / "src" / "demo_doc" / "example" / "lib.py"
+    entry = SourceEntry(
+        kind="openapi",
+        name="x",
+        locator="spec.json",
+        source_sha256="abc",
+        selected=["op"],
+        generated_files=[
+            GeneratedFile(
+                path="src/demo_doc/example/lib.py",
+                sha256=hash_bytes(target.read_bytes()),
+            )
+        ],
+        generated_at="2026-07-02T00:00:00Z",
+        generator_version=__version__,
+    )
+    save_manifest(proj, Manifest(sources=[entry]))
+
     ok = runner.invoke(app, ["doctor", "-p", str(proj), "--json"])
-    assert ok.exit_code == 0
+    assert ok.exit_code == 0, ok.output
     payload = json.loads(ok.output)
     assert payload["has_drift"] is False
 
-    (proj / "src/tools/x/a.py").write_text("changed", encoding="utf-8")
+    target.write_text(target.read_text(encoding="utf-8") + "\n# changed\n", encoding="utf-8")
     drift = runner.invoke(app, ["doctor", "-p", str(proj)])
     assert drift.exit_code == 1
 
     empty = tmp_path / "empty"
-    (empty / "src" / "core").mkdir(parents=True)
-    (empty / "src" / "server.py").write_text("#", encoding="utf-8")
-    (empty / "src" / "core" / "handlers.py").write_text("#", encoding="utf-8")
+    empty.mkdir()
     err = runner.invoke(app, ["doctor", "-p", str(empty)])
     assert err.exit_code == 2
 

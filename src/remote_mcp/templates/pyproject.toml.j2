@@ -5,11 +5,11 @@ build-backend = "hatchling.build"
 [project]
 name = "{{ project_name }}"
 version = "0.1.0"
-description = "{{ service_name }} MCP server"
+description = "{{ service_name }} remote MCP server"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
-keywords = ["mcp", "fastmcp", "remote", "{{ project_slug }}"]
+keywords = ["mcp", "fastmcp", "remote", "oauth", "{{ project_slug }}"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Environment :: Web Environment",
@@ -22,39 +22,47 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+    "Typing :: Typed",
 ]
 dependencies = [
-    "fastmcp>=3.0",
+    "fastmcp>=4.0,<5",
     "httpx>=0.28.1",
     "pydantic>=2.11",
-    "pydantic-settings>=2.9",
     "python-dotenv>=1.1",
     "uvicorn[standard]>=0.34",
     "tenacity>=9.0",
     "starlette>=0.47",
     "jinja2>=3.1",
-    "rich>=14.0",
+{%- if auth_mode == "jwt" %}
     "pyjwt[crypto]>=2.9",
+{%- endif %}
+{%- if otel %}
+    "opentelemetry-api>=1.27",
+{%- endif %}
 ]
 
 [project.optional-dependencies]
+jwt = ["pyjwt[crypto]>=2.9"]
+otel = ["opentelemetry-api>=1.27"]
 dev = [
     "pytest>=8",
     "pytest-asyncio>=0.25",
     "respx>=0.22",
-    "httpx",
     "pytest-cov>=6",
+    "import-linter>=2.1",
     "ruff>=0.7",
 ]
 
 [project.scripts]
-{{ project_slug }} = "src.app:run"
+{{ project_name }} = "{{ project_slug }}.server.app:run"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src"]
+packages = ["src/{{ project_slug }}"]
+artifacts = ["src/{{ project_slug }}/templates/**"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 
 [tool.ruff]
@@ -67,3 +75,23 @@ ignore = ["E501", "B008"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["B011"]
+
+[tool.importlinter]
+root_package = "{{ project_slug }}"
+
+[[tool.importlinter.contracts]]
+name = "{{ project_slug }}: server over shared lib"
+type = "layers"
+layers = ["{{ project_slug }}.server", "{{ project_slug }}.lib"]
+
+[[tool.importlinter.contracts]]
+name = "{{ project_slug }}: per-vertical mcp over api over lib"
+type = "layers"
+layers = ["(mcp)", "(api)", "(lib)"]
+containers = ["{{ project_slug }}.example"]
+
+[[tool.importlinter.contracts]]
+name = "{{ project_slug }}: errors and env stay sinks"
+type = "forbidden"
+source_modules = ["{{ project_slug }}.errors", "{{ project_slug }}.env"]
+forbidden_modules = ["{{ project_slug }}.server", "{{ project_slug }}.lib", "{{ project_slug }}.example"]

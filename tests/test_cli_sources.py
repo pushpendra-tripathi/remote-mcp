@@ -11,14 +11,13 @@ FIXTURE = Path(__file__).parent / "fixtures" / "petstore.json"
 
 
 def make_project(tmp_path: Path) -> Path:
-    proj = tmp_path / "proj"
-    (proj / "src" / "core").mkdir(parents=True)
-    (proj / "src" / "server.py").write_text("# server", encoding="utf-8")
-    (proj / "src" / "core" / "handlers.py").write_text("# handlers", encoding="utf-8")
+    proj = tmp_path / "acme"
+    res = runner.invoke(app, ["new", "acme", "--yes", "--into", str(proj)])
+    assert res.exit_code == 0, res.output
     return proj
 
 
-def test_add_openapi_generates_files_and_manifest(tmp_path):
+def test_add_openapi_generates_files_surface_and_manifest(tmp_path):
     proj = make_project(tmp_path)
     result = runner.invoke(
         app,
@@ -26,14 +25,16 @@ def test_add_openapi_generates_files_and_manifest(tmp_path):
         env={"COLUMNS": "200"},
     )
     assert result.exit_code == 0, result.output
-    assert (proj / "src/tools/petstore/pets.py").exists()
+    assert (proj / "src/acme/petstore_pets/mcp.py").exists()
     assert (proj / "tests/tools/test_petstore_pets.py").exists()
-    manifest = json.loads((proj / "sources.lock.json").read_text())
+    manifest = json.loads((proj / "sources.lock.json").read_text(encoding="utf-8"))
     entry = manifest["sources"][0]
     assert entry["kind"] == "openapi" and entry["name"] == "petstore"
     assert sorted(entry["selected"]) == ["createPet", "getPetById", "listPets"]
     assert all(len(f["sha256"]) == 64 for f in entry["generated_files"])
-    assert "mcp.mount(petstore_pets_router)" in result.output  # mount instructions
+    surface = (proj / "src/acme/surface.jsonl").read_text(encoding="utf-8")
+    assert '"petstore_pets.list_pets"' in surface
+    assert '"acme.petstore_pets"' in (proj / "pyproject.toml").read_text(encoding="utf-8")
 
 
 def test_add_openapi_yes_without_selectors_fails(tmp_path):
@@ -52,7 +53,6 @@ def test_add_openapi_outside_project_fails(tmp_path):
         env={"COLUMNS": "200"},
     )
     assert result.exit_code == 1
-    assert "remote-mcp new" in result.output
 
 
 def test_add_openapi_rerun_is_unchanged(tmp_path):
@@ -73,7 +73,7 @@ def test_corrupt_manifest_leaves_no_files(tmp_path):
         env={"COLUMNS": "200"},
     )
     assert result.exit_code == 2, result.output
-    assert not (proj / "src/tools/petstore").exists()
+    assert not (proj / "src/acme/petstore_pets").exists()
 
 
 def test_unusable_spec_title_exits_1(tmp_path):
@@ -117,8 +117,6 @@ def test_name_flag_overrides_bad_title(tmp_path):
 
 
 def test_tag_matches_any_position(tmp_path):
-    # listPets carries tags ["store", "pets"] — "pets" is not tags[0], so a
-    # selection engine that only ever inspects the first tag would miss it.
     proj = make_project(tmp_path)
     spec = json.loads(FIXTURE.read_text(encoding="utf-8"))
     spec["paths"]["/pets"]["get"]["tags"] = ["store", "pets"]
@@ -131,9 +129,8 @@ def test_tag_matches_any_position(tmp_path):
         env={"COLUMNS": "200"},
     )
     assert result.exit_code == 0, result.output
-    manifest = json.loads((proj / "sources.lock.json").read_text())
-    entry = manifest["sources"][0]
-    assert "listPets" in entry["selected"]
+    manifest = json.loads((proj / "sources.lock.json").read_text(encoding="utf-8"))
+    assert "listPets" in manifest["sources"][0]["selected"]
 
 
 def make_db(tmp_path: Path) -> str:
@@ -155,45 +152,46 @@ def test_add_database_generates_allowlisted_tables_only(tmp_path):
         env={"COLUMNS": "200"},
     )
     assert result.exit_code == 0, result.output
-    tools_py = (proj / "src/tools/db/tools.py").read_text()
-    assert "list_orders" in tools_py
-    assert "secrets" not in tools_py  # not allowlisted → not exposed
-    assert "insert_orders" not in tools_py  # read-only default
-    manifest = json.loads((proj / "sources.lock.json").read_text())
+    api_py = (proj / "src/acme/db/api.py").read_text(encoding="utf-8")
+    assert "list_orders" in api_py
+    assert "secrets" not in api_py
+    assert "insert_orders" not in api_py
+    manifest = json.loads((proj / "sources.lock.json").read_text(encoding="utf-8"))
     entry = next(s for s in manifest["sources"] if s["kind"] == "database")
-    assert "shop.db" in entry["locator"] and "://" in entry["locator"]
+    assert entry["locator"] == dsn
+    assert str(tmp_path) not in api_py
 
 
-def test_add_database_dsn_never_in_generated_files(tmp_path):
+def test_add_database_regen_prunes_stale_surface_rows(tmp_path):
     proj = make_project(tmp_path)
     db = tmp_path / "shop.db"
     conn = sqlite3.connect(db)
-    conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+    conn.executescript(
+        "CREATE TABLE orders (id INTEGER PRIMARY KEY, customer TEXT NOT NULL);"
+        "CREATE TABLE items (id INTEGER PRIMARY KEY, sku TEXT NOT NULL);"
+    )
     conn.close()
     dsn = f"sqlite:///{db}"
-    runner.invoke(
-        app,
-        ["add", "database", dsn, "-p", str(proj), "--include", "*", "-y"],
-        env={"COLUMNS": "200"},
-    )
-    for f in (proj / "src/tools/db").rglob("*.py"):
-        assert str(db) not in f.read_text()
 
-
-def test_add_database_manifest_keeps_full_locator(tmp_path):
-    # Generated files must not leak the machine path, but the manifest must
-    # keep the full DSN so `doctor --refresh` can re-introspect from it.
-    proj, dsn = make_project(tmp_path), make_db(tmp_path)
-    runner.invoke(
-        app,
-        ["add", "database", dsn, "-p", str(proj), "--include", "orders", "-y"],
-        env={"COLUMNS": "200"},
+    assert (
+        runner.invoke(
+            app, ["add", "database", dsn, "-p", str(proj), "--include", "*", "-y"]
+        ).exit_code
+        == 0
     )
-    manifest = json.loads((proj / "sources.lock.json").read_text())
-    entry = next(s for s in manifest["sources"] if s["kind"] == "database")
-    assert entry["locator"] == dsn  # full path (sqlite DSN carries no credentials)
-    tools_py = (proj / "src/tools/db/tools.py").read_text()
-    assert str(tmp_path) not in tools_py  # machine path still absent from files
+    surface_before = (proj / "src/acme/surface.jsonl").read_text(encoding="utf-8")
+    assert '"db.list_items"' in surface_before
+
+    # Narrow to orders only -> stale items rows must be pruned.
+    assert (
+        runner.invoke(
+            app, ["add", "database", dsn, "-p", str(proj), "--include", "orders", "-y"]
+        ).exit_code
+        == 0
+    )
+    surface_after = (proj / "src/acme/surface.jsonl").read_text(encoding="utf-8")
+    assert '"db.list_orders"' in surface_after
+    assert '"db.list_items"' not in surface_after
 
 
 def test_add_database_allow_write(tmp_path):
@@ -215,7 +213,8 @@ def test_add_database_allow_write(tmp_path):
         env={"COLUMNS": "200"},
     )
     assert result.exit_code == 0, result.output
-    assert "insert_orders" in (proj / "src/tools/db/tools.py").read_text()
+    assert "insert_orders" in (proj / "src/acme/db/api.py").read_text(encoding="utf-8")
+    assert '"db.insert_orders"' in (proj / "src/acme/surface.jsonl").read_text(encoding="utf-8")
 
 
 def test_add_database_bad_allow_write_op_fails(tmp_path):
@@ -249,19 +248,4 @@ def test_add_database_corrupt_manifest_leaves_no_files(tmp_path):
         env={"COLUMNS": "200"},
     )
     assert result.exit_code == 2, result.output
-    assert not (proj / "src/tools/db").exists()
-
-
-def test_add_database_appends_env_example(tmp_path):
-    proj, dsn = make_project(tmp_path), make_db(tmp_path)
-    env_example = proj / "env.example"
-    env_example.write_text("SOME_OTHER_VAR=1\n", encoding="utf-8")
-    result = runner.invoke(
-        app,
-        ["add", "database", dsn, "-p", str(proj), "--include", "orders", "-y"],
-        env={"COLUMNS": "200"},
-    )
-    assert result.exit_code == 0, result.output
-    content = env_example.read_text(encoding="utf-8")
-    assert "DATABASE_URL" in content
-    assert "DB_MAX_ROWS" in content
+    assert not (proj / "src/acme/db").exists()

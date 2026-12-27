@@ -1,5 +1,8 @@
+"""remote-mcp CLI — scaffold, generate sources, and verify production remote MCP servers."""
+
 from __future__ import annotations
 
+import json
 import keyword
 import re
 from datetime import datetime, timezone
@@ -8,9 +11,21 @@ from pathlib import Path
 import typer
 from rich.console import Console
 from rich.panel import Panel
+from rich.table import Table
 
-from remote_mcp.scaffold import scaffold_project, scaffold_tool
+from remote_mcp.presets import AUTH_MODES, OAUTH_PRESETS, SCOPE_TIERS, TOOL_KINDS
+from remote_mcp.scaffold import (
+    build_context,
+    detect_project_slug,
+    merge_surface_rows,
+    register_verticals_in_importlinter_text,
+    run_project_checks,
+    scaffold_project,
+    scaffold_vertical,
+    validate_vertical_name,
+)
 from remote_mcp.sources.manifest import (
+    MANIFEST_NAME,
     GeneratedFile,
     ManifestError,
     SourceEntry,
@@ -28,22 +43,21 @@ app = typer.Typer(
     name="remote-mcp",
     add_completion=False,
     no_args_is_help=True,
-    help="Scaffold a production-ready remote MCP server.",
+    help=(
+        "Scaffold a production-ready remote MCP server "
+        "(stateless Streamable HTTP, OAuth 2.1, OpenAPI/DB generators, layered architecture)."
+    ),
 )
 
 add_app = typer.Typer(
     name="add",
     no_args_is_help=True,
-    help="Add a new component (e.g. tool) to an existing scaffolded project.",
+    help="Add a vertical, OpenAPI source, or database source to an existing project.",
 )
 app.add_typer(add_app, name="add")
 
-
-# kebab-case: starts with lowercase letter, lowercase/digit/hyphen, no double hyphen,
-# does not end with hyphen. Length 2-64 (length enforced separately in validator).
 _KEBAB_RE = re.compile(r"^[a-z](?:[a-z0-9]*(?:-[a-z0-9]+)*)$")
-_SNAKE_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
-_AUTH_MODES = ("none", "passthrough", "jwt")
+_WRITE_OPS = ("insert", "update")
 
 
 def _validate_project_name(name: str) -> str:
@@ -66,45 +80,90 @@ def _validate_project_name(name: str) -> str:
     return name
 
 
-def _require_scaffolded_project(project_dir: Path) -> None:
-    if not (
-        (project_dir / "src" / "server.py").exists()
-        and (project_dir / "src" / "core" / "handlers.py").exists()
-    ):
-        console.print(
-            f"[red]Error: {project_dir} is not a scaffolded remote-mcp project. "
-            "Run `remote-mcp new` first.[/red]"
-        )
-        raise typer.Exit(1)
+def _validate_vertical_name(name: str) -> str:
+    try:
+        return validate_vertical_name(name)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
 
 
-def _print_generation_result(
-    files: dict[str, str], summary: dict[str, str], mount_lines: list[str]
+def _default_service_name(project_name: str) -> str:
+    return " ".join(word.capitalize() for word in project_name.split("-"))
+
+
+def _require_project_slug(project_dir: Path) -> str:
+    try:
+        return detect_project_slug(project_dir)
+    except FileNotFoundError as exc:
+        console.print(f"[red]Error: {exc}[/red]")
+        raise typer.Exit(1) from exc
+
+
+def _attach_registry_updates(
+    project_dir: Path,
+    pkg_slug: str,
+    files: dict[str, str],
+    surface_rows: list[dict[str, object]],
+    verticals: list[str],
+    *,
+    replace_groups: set[str] | None = None,
 ) -> None:
+    surface_rel = f"src/{pkg_slug}/surface.jsonl"
+    surface_path = project_dir / surface_rel
+    existing_surface = surface_path.read_text(encoding="utf-8") if surface_path.is_file() else ""
+    files[surface_rel] = merge_surface_rows(
+        existing_surface, surface_rows, replace_groups=replace_groups
+    )
+
+    pyproject_path = project_dir / "pyproject.toml"
+    if pyproject_path.is_file():
+        files["pyproject.toml"] = register_verticals_in_importlinter_text(
+            pyproject_path.read_text(encoding="utf-8"), pkg_slug, verticals
+        )
+
+
+def _manifest_entry_unchanged(manifest, new_entry: SourceEntry) -> bool:
+    for existing in manifest.sources:
+        if (existing.kind, existing.name) == (new_entry.kind, new_entry.name):
+            return (
+                existing.locator == new_entry.locator
+                and existing.source_sha256 == new_entry.source_sha256
+                and existing.selected == new_entry.selected
+                and existing.generated_files == new_entry.generated_files
+                and existing.generator_version == new_entry.generator_version
+            )
+    return False
+
+
+def _print_generation_result(summary: dict[str, str], note: str | None = None) -> None:
     for rel, status in summary.items():
         style = {"new": "green", "changed": "yellow", "unchanged": "dim"}[status]
         console.print(f"  [{style}]{status:9}[/{style}] {rel}")
-    console.print(
-        Panel(
-            "\n".join(f"  [cyan]{line}[/cyan]" for line in mount_lines),
-            title="[bold]Mount in src/server.py[/bold]",
-            border_style="green",
-        )
-    )
+    body = "  Auto-registered in surface.jsonl and [tool.importlinter] — no manual mount needed."
+    if note:
+        body += f"\n  [dim]{note}[/dim]"
+    console.print(Panel(body, title="[bold]Done[/bold]", border_style="green"))
 
 
-def _validate_tool_name(name: str) -> str:
-    name = name.strip().replace("-", "_")
-    if not name:
-        raise typer.BadParameter("Tool name cannot be empty.")
-    if not _SNAKE_RE.match(name):
-        raise typer.BadParameter(
-            f"Invalid tool name: {name!r}. Must be snake_case (lowercase letters, digits, underscores; "
-            "start with a letter or underscore)."
-        )
-    if keyword.iskeyword(name) or keyword.issoftkeyword(name):
-        raise typer.BadParameter(f"Tool name conflicts with Python keyword: {name!r}.")
-    return name
+def _parse_allow_write(specs: list[str]) -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    for spec in specs:
+        table, sep, op = spec.partition(":")
+        if not sep or op not in _WRITE_OPS:
+            raise typer.BadParameter(
+                f"--allow-write expects TABLE:OP with OP in {{{', '.join(_WRITE_OPS)}}}; got {spec!r}."
+            )
+        out.setdefault(table, set()).add(op)
+    return out
+
+
+def _display_locator(sanitized_dsn: str, dialect: str) -> str:
+    if dialect != "sqlite":
+        return sanitized_dsn
+    scheme, sep, rest = sanitized_dsn.partition("://")
+    if not sep:
+        return sanitized_dsn
+    return f"{scheme}:///{Path(rest.lstrip('/')).name}"
 
 
 def version_callback(value: bool) -> None:
@@ -129,33 +188,9 @@ def main(
     pass
 
 
-def derive_context(
-    project_name: str,
-    service_name: str,
-    auth_mode: str = "passthrough",
-    github_owner: str = "",
-    legacy_sse: bool = False,
-) -> dict[str, str | bool]:
-    project_slug = project_name.replace("-", "_")
-    class_prefix = "".join(w.capitalize() for w in project_name.split("-"))
-    return {
-        "project_name": project_name,
-        "project_slug": project_slug,
-        "service_name": service_name,
-        "class_prefix": class_prefix,
-        "auth_mode": auth_mode,
-        "github_owner": github_owner.strip() or "YOUR-GITHUB-USERNAME",
-        "legacy_sse": legacy_sse,
-    }
-
-
-def _default_service_name(project_name: str) -> str:
-    return " ".join(w.capitalize() for w in project_name.split("-"))
-
-
 @app.command()
 def new(
-    project_name: str = typer.Argument(..., help="Project directory name (kebab-case)"),
+    project_name: str = typer.Argument(..., help="Project directory name (kebab-case)."),
     service_name: str | None = typer.Option(
         None,
         "--service-name",
@@ -165,59 +200,68 @@ def new(
     into: Path | None = typer.Option(
         None, "--into", help="Target directory (default: ./<project_name>)."
     ),
-    yes: bool = typer.Option(
-        False, "--yes", "-y", help="Skip interactive prompts; use defaults / provided flags."
-    ),
     auth_mode: str = typer.Option(
-        "passthrough",
+        "introspect",
         "--auth-mode",
-        help="Default auth mode written to the project: none | passthrough | jwt.",
+        help=f"Token verification mode: {', '.join(AUTH_MODES)}.",
+    ),
+    oauth: str = typer.Option(
+        "generic",
+        "--oauth",
+        help=f"OAuth/IdP env preset: {', '.join(OAUTH_PRESETS)}.",
     ),
     github_owner: str = typer.Option(
         "",
         "--github-owner",
         help="GitHub user/org for the MCP registry namespace (io.github.<owner>).",
     ),
-    legacy_sse: bool = typer.Option(
+    otel: bool = typer.Option(
         False,
-        "--legacy-sse",
-        help="Also serve the deprecated SSE transport at /sse (compat only).",
+        "--otel",
+        help="Include opentelemetry-api in project dependencies.",
+    ),
+    yes: bool = typer.Option(
+        False, "--yes", "-y", help="Skip interactive prompts; use defaults / provided flags."
     ),
 ) -> None:
-    """Scaffold a new FastMCP remote server."""
-    console.print("\n[bold blue]FastMCP Remote Server Generator[/bold blue]\n")
+    """Scaffold a new stateless Streamable HTTP remote MCP server."""
+    console.print("\n[bold blue]remote-mcp — Production Remote MCP Generator[/bold blue]\n")
 
-    if not yes:
-        project_name = typer.prompt("Project name", default=project_name)
     project_name = _validate_project_name(project_name)
+    auth_mode = auth_mode.strip().lower()
+    if auth_mode not in AUTH_MODES:
+        console.print(
+            f"[red]Error: invalid --auth-mode {auth_mode!r}. Choose: {', '.join(AUTH_MODES)}[/red]"
+        )
+        raise typer.Exit(2)
 
     if service_name is None:
         default_sn = _default_service_name(project_name)
         service_name = default_sn if yes else typer.prompt("Service name", default=default_sn)
     service_name = service_name.strip() or _default_service_name(project_name)
 
-    if not yes:
-        auth_mode = typer.prompt("Auth mode (none/passthrough/jwt)", default=auth_mode)
+    if not yes and not github_owner:
         github_owner = typer.prompt(
             "GitHub owner for MCP registry (blank to skip)", default=github_owner
         )
-    auth_mode = auth_mode.strip().lower()
-    if auth_mode not in _AUTH_MODES:
-        raise typer.BadParameter(
-            f"Invalid auth mode: {auth_mode!r}. Choose from: {', '.join(_AUTH_MODES)}."
-        )
 
     target_dir = into if into is not None else Path(project_name)
+    try:
+        context = build_context(
+            project_name,
+            service_name,
+            auth_mode=auth_mode,
+            oauth_preset=oauth,
+            github_owner=github_owner,
+            otel=otel,
+        )
+    except ValueError as exc:
+        console.print(f"[red]Error: {exc}[/red]")
+        raise typer.Exit(2) from exc
 
-    context = derive_context(
-        project_name,
-        service_name,
-        auth_mode=auth_mode,
-        github_owner=github_owner,
-        legacy_sse=legacy_sse,
+    console.print(
+        f"\nScaffolding [cyan]{project_name}[/cyan] ({auth_mode} / {oauth}) into [cyan]{target_dir}[/cyan]..."
     )
-
-    console.print(f"\nScaffolding [cyan]{project_name}[/cyan] into [cyan]{target_dir}[/cyan]...")
 
     try:
         scaffold_project(target_dir=target_dir, context=context)
@@ -229,46 +273,47 @@ def new(
 
     next_steps = (
         f"  [cyan]cd {target_dir}[/cyan]\n"
-        f"  [cyan]python -m venv venv && source venv/bin/activate[/cyan]\n"
+        f"  [cyan]python -m venv .venv && source .venv/bin/activate[/cyan]\n"
         f'  [cyan]pip install -e ".\\[dev]"[/cyan]\n'
         f"  [cyan]cp env.example .env[/cyan]\n"
-        f"  [cyan]uvicorn asgi:application --reload --port 8001 --lifespan on[/cyan]\n"
-        f"  [dim]No OAuth backend yet? Set AUTH_MODE=none in .env for local dev.[/dim]"
+        f"  [cyan]uvicorn asgi:application --reload --port 8001 --lifespan on[/cyan]"
     )
     console.print(Panel(next_steps, title="[bold]Done! Next steps[/bold]", border_style="green"))
 
 
-@add_app.command("tool")
-def add_tool_cmd(
-    tool_name: str = typer.Argument(..., help="Tool name (snake_case)"),
+@add_app.command("vertical")
+def add_vertical_cmd(
+    vertical_name: str = typer.Argument(..., help="Vertical name (snake_case)."),
+    kind: str = typer.Option(
+        "read",
+        "--kind",
+        help=f"Capability kind: {', '.join(TOOL_KINDS)}.",
+    ),
+    scope_tier: str | None = typer.Option(
+        None,
+        "--scope-tier",
+        help=f"Scope tier: {', '.join(SCOPE_TIERS)} (defaults from --kind).",
+    ),
     project_dir: Path = typer.Option(
-        Path("."), "--project-dir", "-p", help="Project directory (default: cwd)."
+        Path("."), "--project-dir", "-p", help="Target project directory (default: cwd)."
     ),
 ) -> None:
-    """Add a new tool stub to an existing scaffolded project."""
-    tool_name = _validate_tool_name(tool_name)
-
-    if not (project_dir / "src" / "server.py").exists():
-        console.print(
-            f"[red]Error: {project_dir} does not look like a scaffolded remote-mcp project "
-            "(no src/server.py).[/red]"
-        )
-        raise typer.Exit(1)
+    """Scaffold a new vertical (lib/api/mcp) and register it in surface.jsonl."""
+    vertical_name = _validate_vertical_name(vertical_name)
 
     try:
-        created_path = scaffold_tool(project_dir=project_dir, tool_name=tool_name)
-    except FileExistsError as exc:
+        created_dir = scaffold_vertical(
+            project_dir=project_dir,
+            vertical_name=vertical_name,
+            kind=kind,
+            scope_tier=scope_tier,
+        )
+    except (FileNotFoundError, FileExistsError, ValueError) as exc:
         console.print(f"[red]Error: {exc}[/red]")
         raise typer.Exit(1) from exc
 
-    console.print(f"[green]✓ Created {created_path}[/green]")
     console.print(
-        Panel(
-            f"  [cyan]from src.tools.{tool_name} import {tool_name}_router[/cyan]\n"
-            f"  [cyan]mcp.mount({tool_name}_router)[/cyan]",
-            title="[bold]Mount in src/server.py[/bold]",
-            border_style="green",
-        )
+        f"[green]✓ Created vertical {created_dir} and registered in surface.jsonl[/green]"
     )
 
 
@@ -277,31 +322,27 @@ def add_openapi_cmd(
     spec_source: str = typer.Argument(..., help="Path or URL to an OpenAPI 3.x document."),
     project_dir: Path = typer.Option(Path("."), "--project-dir", "-p"),
     name: str | None = typer.Option(
-        None, "--name", help="Source name / package dir (default: derived from spec title)."
+        None, "--name", help="Source name prefix (default: derived from spec title)."
     ),
     include: list[str] = typer.Option([], "--include", help="operationId glob(s)."),
     exclude: list[str] = typer.Option([], "--exclude", help="operationId glob(s) to drop."),
     tag: list[str] = typer.Option([], "--tag", help="Select whole OpenAPI tag(s)."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Non-interactive; needs --include/--tag."),
 ) -> None:
-    """Generate MCP tools from an OpenAPI spec. Requires: pip install 'remote-mcp[openapi]'."""
-    _require_scaffolded_project(project_dir)
+    """Generate MCP verticals from an OpenAPI spec. Requires: pip install 'remote-mcp[openapi]'."""
+    pkg_slug = _require_project_slug(project_dir)
     from remote_mcp import __version__
     from remote_mcp.sources.openapi.introspect import (
         IntrospectionError,
         extract_operations,
         load_spec,
     )
-    from remote_mcp.sources.openapi.render import _group_of, render_openapi_tools
+    from remote_mcp.sources.openapi.render import render_openapi_tools
 
     try:
         spec, spec_hash = load_spec(spec_source)
         operations = extract_operations(spec)
 
-        # selection.Candidate.group is a single string, so filtering by tags
-        # there would only ever match an operation's *first* tag. Pre-filter
-        # on the full tag set here instead, then let resolve_selection's tag
-        # matching (tags=[]) be a no-op pass-through.
         if tag:
             tag_set = set(tag)
             operations_for_selection = [op for op in operations if tag_set & set(op.tags)]
@@ -312,8 +353,6 @@ def add_openapi_cmd(
                     f"Available tags: {', '.join(available) if available else '(none)'}[/red]"
                 )
                 raise typer.Exit(1)
-            # --tag alone must still satisfy resolve_selection's "needs
-            # --include or --tag" non-interactive check.
             resolve_include = include or ["*"]
         else:
             operations_for_selection = operations
@@ -337,7 +376,7 @@ def add_openapi_cmd(
     chosen_ids = {c.id for c in chosen}
     selected_ops = [op for op in operations if op.operation_id in chosen_ids]
     try:
-        api_slug = _validate_tool_name(
+        api_slug = _validate_vertical_name(
             name
             or re.sub(r"[^a-z0-9]+", "_", spec.get("info", {}).get("title", "api").lower()).strip(
                 "_"
@@ -350,7 +389,18 @@ def add_openapi_cmd(
         )
         raise typer.Exit(1) from exc
 
-    files = render_openapi_tools(api_slug, selected_ops, __version__, spec_source)
+    files, surface_rows, verticals = render_openapi_tools(
+        api_slug, selected_ops, __version__, spec_source, pkg_slug=pkg_slug
+    )
+    generated_only = list(files.items())
+    _attach_registry_updates(
+        project_dir,
+        pkg_slug,
+        files,
+        surface_rows,
+        verticals,
+        replace_groups=set(verticals),
+    )
     summary = diff_summary(project_dir, files)
 
     try:
@@ -365,63 +415,23 @@ def add_openapi_cmd(
         console.print(f"[red]Error: {exc}[/red]")
         raise typer.Exit(1) from exc
 
-    upsert_source(
-        manifest,
-        SourceEntry(
-            kind="openapi",
-            name=api_slug,
-            locator=spec_source,
-            source_sha256=spec_hash,
-            selected=sorted(chosen_ids),
-            generated_files=[
-                GeneratedFile(path=rel, sha256=hash_bytes(content.encode("utf-8")))
-                for rel, content in files.items()
-            ],
-            generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            generator_version=__version__,
-        ),
+    entry = SourceEntry(
+        kind="openapi",
+        name=api_slug,
+        locator=spec_source,
+        source_sha256=spec_hash,
+        selected=sorted(chosen_ids),
+        generated_files=[
+            GeneratedFile(path=rel, sha256=hash_bytes(content.encode("utf-8")))
+            for rel, content in generated_only
+        ],
+        generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        generator_version=__version__,
     )
-    save_manifest(project_dir, manifest)
-
-    groups = sorted({_group_of(op) for op in selected_ops})
-    mount_lines: list[str] = []
-    for g in groups:
-        mount_lines.append(f"from src.tools.{api_slug}.{g} import {api_slug}_{g}_router")
-    mount_lines += [f"mcp.mount({api_slug}_{g}_router)" for g in groups]
-    _print_generation_result(files, summary, mount_lines)
-
-
-_WRITE_OPS = ("insert", "update")
-
-
-def _parse_allow_write(specs: list[str]) -> dict[str, set[str]]:
-    out: dict[str, set[str]] = {}
-    for spec in specs:
-        table, sep, op = spec.partition(":")
-        if not sep or op not in _WRITE_OPS:
-            raise typer.BadParameter(
-                f"--allow-write expects TABLE:OP with OP in {{{', '.join(_WRITE_OPS)}}}; got {spec!r}."
-            )
-        out.setdefault(table, set()).add(op)
-    return out
-
-
-def _display_locator(sanitized_dsn: str, dialect: str) -> str:
-    """A locator safe to embed in generated files (docstrings/headers).
-
-    `sanitize_dsn` only strips authentication credentials, so a local sqlite
-    path (which carries none) passes through unchanged — collapse it to just
-    the filename so an absolute, machine-specific path never ends up in
-    generated source. The manifest keeps the full sanitized DSN: `doctor
-    --refresh` re-introspects from it, and a basename-only sqlite path would
-    silently create an empty database in whatever directory doctor runs from.
-    """
-    if dialect != "sqlite":
-        return sanitized_dsn
-    scheme, sep, rest = sanitized_dsn.partition("://")
-    if not sep:
-        return sanitized_dsn
-    return f"{scheme}:///{Path(rest.lstrip('/')).name}"
+    if not _manifest_entry_unchanged(manifest, entry):
+        upsert_source(manifest, entry)
+        save_manifest(project_dir, manifest)
+    _print_generation_result(summary)
 
 
 @add_app.command("database")
@@ -439,7 +449,7 @@ def add_database_cmd(
     yes: bool = typer.Option(False, "--yes", "-y", help="Non-interactive; needs --include."),
 ) -> None:
     """Generate read-only DB tools from a live schema. Requires: pip install 'remote-mcp[db]'."""
-    _require_scaffolded_project(project_dir)
+    pkg_slug = _require_project_slug(project_dir)
     try:
         writes = _parse_allow_write(allow_write)
     except typer.BadParameter as exc:
@@ -477,8 +487,22 @@ def add_database_cmd(
         raise typer.Exit(1)
 
     manifest_locator = sanitize_dsn(dsn)
-    files = render_database_tools(
-        selected, writes, dialect, __version__, _display_locator(manifest_locator, dialect)
+    files, surface_rows = render_database_tools(
+        selected,
+        writes,
+        dialect,
+        __version__,
+        _display_locator(manifest_locator, dialect),
+        pkg_slug=pkg_slug,
+    )
+    generated_only = list(files.items())
+    _attach_registry_updates(
+        project_dir,
+        pkg_slug,
+        files,
+        surface_rows,
+        ["db"],
+        replace_groups={"db"},
     )
     summary = diff_summary(project_dir, files)
 
@@ -494,48 +518,28 @@ def add_database_cmd(
         console.print(f"[red]Error: {exc}[/red]")
         raise typer.Exit(1) from exc
 
-    upsert_source(
-        manifest,
-        SourceEntry(
-            kind="database",
-            name="db",
-            locator=manifest_locator,
-            source_sha256=schema_fingerprint(selected),
-            selected=sorted(chosen_names),
-            generated_files=[
-                GeneratedFile(path=rel, sha256=hash_bytes(content.encode("utf-8")))
-                for rel, content in files.items()
-            ],
-            generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            generator_version=__version__,
-        ),
+    entry = SourceEntry(
+        kind="database",
+        name="db",
+        locator=manifest_locator,
+        source_sha256=schema_fingerprint(selected),
+        selected=sorted(chosen_names),
+        generated_files=[
+            GeneratedFile(path=rel, sha256=hash_bytes(content.encode("utf-8")))
+            for rel, content in generated_only
+        ],
+        generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        generator_version=__version__,
     )
-    save_manifest(project_dir, manifest)
+    if not _manifest_entry_unchanged(manifest, entry):
+        upsert_source(manifest, entry)
+        save_manifest(project_dir, manifest)
 
     driver = {"sqlite": "aiosqlite", "postgresql": "asyncpg", "mysql": "aiomysql"}[dialect]
     _print_generation_result(
-        files,
         summary,
-        [
-            "from src.tools.db.tools import db_router",
-            "mcp.mount(db_router)",
-            f"# then: pip install {driver}   and set DATABASE_URL in your deploy env",
-        ],
+        note=f"pip install {driver} and set DATABASE_URL in your deploy env (write tools stay gated by ALLOW_WRITES=false).",
     )
-    console.print(
-        "[yellow]Reminder:[/yellow] db tools act as the SERVER (server-side credentials), "
-        "not as the caller. Set DATABASE_URL in the deploy environment; it is never "
-        "written into generated files."
-    )
-
-    env_example = project_dir / "env.example"
-    if env_example.exists() and "DATABASE_URL" not in env_example.read_text(encoding="utf-8"):
-        env_example.open("a", encoding="utf-8").write(
-            "\n# Database tools (added by `remote-mcp add database`)\n"
-            "DATABASE_URL=\n"
-            "DB_MAX_ROWS=200\n"
-            "DB_STATEMENT_TIMEOUT_MS=5000\n"
-        )
 
 
 @app.command()
@@ -545,38 +549,63 @@ def doctor(
         False, "--refresh", help="Re-fetch spec / re-introspect DB to check source drift."
     ),
     as_json: bool = typer.Option(False, "--json", help="Machine-readable output."),
+    strict: bool = typer.Option(
+        False, "--strict", help="Treat skipped checks (e.g. missing lint-imports) as failures."
+    ),
 ) -> None:
-    """Report drift between sources.lock.json and reality. Exit: 0 clean, 1 drift, 2 error."""
-    import json as json_mod
+    """Run project invariant checks and sources.lock.json drift checks.
 
+    Exit: 0 clean, 1 defect or drift, 2 error.
+    """
     from remote_mcp.sources.doctor import run_doctor
 
     try:
-        _require_scaffolded_project(project_dir)
-    except typer.Exit as exc:
-        # For doctor, exit 1 is reserved for "drift found" — a missing or
-        # non-scaffolded project is an error, same class as a corrupt manifest.
-        raise typer.Exit(2) from exc
-    try:
-        report = run_doctor(project_dir, refresh=refresh)
-    except ManifestError as exc:
+        detect_project_slug(project_dir)
+    except FileNotFoundError as exc:
         console.print(f"[red]Error: {exc}[/red]")
         raise typer.Exit(2) from exc
 
-    if as_json:
-        typer.echo(json_mod.dumps(report.to_dict(), indent=2))
-    else:
-        from rich.table import Table
+    checks = run_project_checks(project_dir)
+    has_failure = any(status == "FAIL" or (strict and status == "SKIP") for _, status, _ in checks)
 
-        for src in report.sources:
-            table = Table(title=f"{src.kind}:{src.name}")
-            table.add_column("file")
-            table.add_column("status")
-            for f in src.files:
-                style = {"clean": "green", "modified": "yellow", "missing": "red"}[f.status]
-                table.add_row(f.path, f"[{style}]{f.status}[/{style}]")
-            console.print(table)
-            if src.version_drift:
-                console.print(f"  [yellow]version drift:[/yellow] {src.version_drift}")
-            console.print(f"  source: {src.source_drift}")
-    raise typer.Exit(1 if report.has_drift else 0)
+    manifest_path = Path(project_dir) / MANIFEST_NAME
+    drift_report = None
+    if manifest_path.is_file():
+        try:
+            drift_report = run_doctor(project_dir, refresh=refresh)
+        except ManifestError as exc:
+            console.print(f"[red]Error: {exc}[/red]")
+            raise typer.Exit(2) from exc
+        if drift_report.has_drift:
+            has_failure = True
+
+    if as_json:
+        payload: dict[str, object] = {
+            "checks": [
+                {"name": name, "status": status, "output": output}
+                for name, status, output in checks
+            ],
+            "has_drift": drift_report.has_drift if drift_report else False,
+            "sources": drift_report.to_dict()["sources"] if drift_report else [],
+        }
+        typer.echo(json.dumps(payload, indent=2))
+    else:
+        for name, status, output in checks:
+            color = {"PASS": "green", "SKIP": "yellow", "FAIL": "red"}[status]
+            console.print(f"[{color}]{status}[/{color}] {name}")
+            if output and status != "PASS":
+                console.print(output)
+        if drift_report is not None:
+            for src in drift_report.sources:
+                table = Table(title=f"{src.kind}:{src.name}")
+                table.add_column("file")
+                table.add_column("status")
+                for f in src.files:
+                    style = {"clean": "green", "modified": "yellow", "missing": "red"}[f.status]
+                    table.add_row(f.path, f"[{style}]{f.status}[/{style}]")
+                console.print(table)
+                if src.version_drift:
+                    console.print(f"  [yellow]version drift:[/yellow] {src.version_drift}")
+                console.print(f"  source: {src.source_drift}")
+
+    raise typer.Exit(1 if has_failure else 0)

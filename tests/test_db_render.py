@@ -18,63 +18,78 @@ def render(writes=None, dialect="sqlite"):
         [ORDERS],
         writes or {},
         dialect,
-        generator_version="1.0.0",
+        generator_version="2.0.0",
         locator="sqlite:///shop.db",
+        pkg_slug="acme",
     )
 
 
-def test_file_layout():
-    files = render()
+def test_file_layout_and_surface_rows():
+    files, rows = render()
     assert set(files) == {
-        "src/tools/db/__init__.py",
-        "src/tools/db/db.py",
-        "src/tools/db/tools.py",
+        "src/acme/db/__init__.py",
+        "src/acme/db/lib.py",
+        "src/acme/db/api.py",
+        "src/acme/db/mcp.py",
         "tests/tools/test_db_tools.py",
     }
+    by_name = {r["mcp"]: r for r in rows}
+    assert set(by_name) == {"list_orders", "search_orders", "get_orders_by_id"}
+    assert all(r["kind"] == "read" and r["scope"] == "acme:db:read" for r in by_name.values())
+    assert by_name["list_orders"]["fn"] == "acme.db.api.list_orders"
 
 
 def test_read_tools_generated_and_valid():
-    mod = render()["src/tools/db/tools.py"]
-    tree = ast.parse(mod)
-    funcs = {n.name for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef)}
+    files, _ = render()
+    api_mod = files["src/acme/db/api.py"]
+    mcp_mod = files["src/acme/db/mcp.py"]
+    funcs = {n.name for n in ast.walk(ast.parse(api_mod)) if isinstance(n, ast.AsyncFunctionDef)}
     assert {"list_orders", "get_orders_by_id", "search_orders"} <= funcs
-    assert "insert_orders" not in funcs  # read-only default
-    assert "remote_mcp" not in mod
-    assert '"orders": ("id", "customer", "total", )' in mod  # order_by allowlist constant
+    assert "insert_orders" not in funcs
+    assert "remote_mcp" not in api_mod
+    assert "from acme.db import api" in mcp_mod
+    assert '"orders": ("id", "customer", "total", )' in api_mod
+    # Exact has_more via capped + 1 fetch
+    assert "capped + 1" in api_mod
+    assert "len(rows) > capped" in api_mod
 
 
 def test_sql_is_parameterized_sqlite():
-    mod = render()["src/tools/db/tools.py"]
+    mod = render()[0]["src/acme/db/api.py"]
     assert 'FROM "orders"' in mod
-    assert "?" in mod  # sqlite placeholders
-    assert ".format(" not in mod and "% (" not in mod  # no runtime interpolation
+    assert "?" in mod
+    assert ".format(" not in mod and "% (" not in mod
 
 
-def test_write_optin_generates_named_tools():
-    mod = render(writes={"orders": {"insert", "update"}})["src/tools/db/tools.py"]
-    funcs = {n.name for n in ast.walk(ast.parse(mod)) if isinstance(n, ast.AsyncFunctionDef)}
+def test_write_optin_generates_named_tools_and_write_scope():
+    files, rows = render(writes={"orders": {"insert", "update"}})
+    api_mod = files["src/acme/db/api.py"]
+    funcs = {n.name for n in ast.walk(ast.parse(api_mod)) if isinstance(n, ast.AsyncFunctionDef)}
     assert {"insert_orders", "update_orders_by_id"} <= funcs
-    # insert requires non-nullable columns as required params
-    assert "async def insert_orders(ctx: Context, customer: str" in mod
+    assert "async def insert_orders(customer: str" in api_mod
+    assert '"rows": total' in api_mod
+    by_name = {r["mcp"]: r for r in rows}
+    assert by_name["insert_orders"]["kind"] == "write"
+    assert by_name["insert_orders"]["scope"] == "acme:db:write"
+    assert by_name["insert_orders"]["fn"] == "acme.db.api.insert_orders"
 
 
-def test_postgres_placeholders():
-    mod = render(dialect="postgresql")["src/tools/db/tools.py"]
-    assert "$1" in mod
+def test_postgres_placeholders_and_rowcount():
+    files, _ = render(dialect="postgresql")
+    assert "$1" in files["src/acme/db/api.py"]
+    assert "conn.execute(" in files["src/acme/db/lib.py"]
 
 
-def test_db_module_and_test_file_valid():
-    files = render()
-    ast.parse(files["src/tools/db/db.py"])
+def test_db_module_uses_env_warehouse_and_real_rowcount():
+    files, _ = render()
+    db_lib = files["src/acme/db/lib.py"]
+    ast.parse(db_lib)
     ast.parse(files["tests/tools/test_db_tools.py"])
-    assert "DB_MAX_ROWS" in files["src/tools/db/db.py"]
-    assert "db_statement_timeout_ms" in files["src/tools/db/db.py"]
-
-
-# --- Hardening: identifiers that collide with Python keywords/reserved
-# template locals, or contain characters illegal in Python identifiers, must
-# never break codegen. SQL keeps the original (wire) name, quoted; only the
-# generated Python identifiers get renamed. ---
+    assert "os.environ" not in db_lib
+    assert "pkg_env.database_url()" in db_lib
+    assert "pkg_env.db_max_rows()" in db_lib
+    assert "pkg_env.db_statement_timeout_ms()" in db_lib
+    assert "cursor.rowcount" in db_lib
 
 
 def _render_one(table, writes=None, dialect="sqlite"):
@@ -82,9 +97,10 @@ def _render_one(table, writes=None, dialect="sqlite"):
         [table],
         writes or {},
         dialect,
-        generator_version="1.0.0",
+        generator_version="2.0.0",
         locator="test",
-    )
+        pkg_slug="acme",
+    )[0]
 
 
 def test_table_named_class_is_ast_parseable():
@@ -96,11 +112,11 @@ def test_table_named_class_is_ast_parseable():
         ],
     )
     files = _render_one(table, writes={"class": {"insert", "update"}})
-    mod = files["src/tools/db/tools.py"]
-    tree = ast.parse(mod)  # must compile despite table name == python keyword
-    funcs = {n.name for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef)}
+    mod = files["src/acme/db/api.py"]
+    funcs = {n.name for n in ast.walk(ast.parse(mod)) if isinstance(n, ast.AsyncFunctionDef)}
     assert {"list_class", "get_class_by_id", "search_class", "insert_class"} <= funcs
-    assert 'FROM "class"' in mod  # wire name preserved, quoted, in SQL
+    assert 'FROM "class"' in mod
+    ast.parse(files["src/acme/db/mcp.py"])
     ast.parse(files["tests/tools/test_db_tools.py"])
 
 
@@ -113,14 +129,13 @@ def test_pk_named_from_renames_param_not_sql():
         ],
     )
     files = _render_one(table, writes={"events": {"update"}})
-    mod = files["src/tools/db/tools.py"]
-    tree = ast.parse(mod)  # `from` as a bare param name would be a SyntaxError
-    funcs = {n.name for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef)}
+    mod = files["src/acme/db/api.py"]
+    funcs = {n.name for n in ast.walk(ast.parse(mod)) if isinstance(n, ast.AsyncFunctionDef)}
     assert any(f.startswith("get_events_by_from") for f in funcs)
     assert any(f.startswith("update_events_by_from") for f in funcs)
-    assert "from:" not in mod  # never a bare `from` parameter
-    assert 'WHERE "from" =' in mod  # SQL uses the original wire name, quoted
-    ast.parse(files["tests/tools/test_db_tools.py"])
+    assert "from:" not in mod
+    assert 'WHERE "from" =' in mod
+    ast.parse(files["src/acme/db/mcp.py"])
 
 
 def test_column_named_limit_renames_param_not_sql():
@@ -132,11 +147,8 @@ def test_column_named_limit_renames_param_not_sql():
         ],
     )
     files = _render_one(table, writes={"sessions": {"insert", "update"}})
-    mod = files["src/tools/db/tools.py"]
+    mod = files["src/acme/db/api.py"]
     tree = ast.parse(mod)
-    src = mod
-    # the bare parameter `limit` is reserved for list_/search_'s row cap —
-    # a column named "limit" must not shadow it in insert_/update_ signatures
     insert_fn = next(
         n
         for n in ast.walk(tree)
@@ -144,8 +156,7 @@ def test_column_named_limit_renames_param_not_sql():
     )
     arg_names = {a.arg for a in insert_fn.args.args}
     assert "limit" not in arg_names
-    assert '"limit"' in src  # wire name still quoted in SQL/allowlist
-    ast.parse(files["tests/tools/test_db_tools.py"])
+    assert '"limit"' in mod
 
 
 def test_table_named_with_digits_and_dashes_is_ast_parseable():
@@ -157,14 +168,12 @@ def test_table_named_with_digits_and_dashes_is_ast_parseable():
         ],
     )
     files = _render_one(table, writes={"2fa-codes": {"insert"}})
-    mod = files["src/tools/db/tools.py"]
-    ast.parse(mod)  # must compile despite hyphen/leading-digit table name
-    assert 'FROM "2fa-codes"' in mod  # wire name preserved, quoted
-    ast.parse(files["tests/tools/test_db_tools.py"])
+    mod = files["src/acme/db/api.py"]
+    ast.parse(mod)
+    assert 'FROM "2fa-codes"' in mod
 
 
 def test_embedded_quote_identifier_escaped():
-    """SQL injection: embedded ANSI quote in column name must be escaped."""
     table = TableModel(
         name="orders",
         columns=[
@@ -172,17 +181,13 @@ def test_embedded_quote_identifier_escaped():
             ColumnModel("customer", "str", nullable=False, primary_key=False),
         ],
     )
-    files = _render_one(table, writes={}, dialect="sqlite")
-    mod = files["src/tools/db/tools.py"]
-    ast.parse(mod)  # must compile
-    # Rendered SQL must contain the ESCAPED (doubled) form: "id"" OR 1=1 OR ""id"
+    mod = _render_one(table)["src/acme/db/api.py"]
+    ast.parse(mod)
     assert '"id"" OR 1=1 OR ""id"' in mod
-    # Must NOT contain the raw breakout sequence
     assert '"id" OR 1=1 OR "id"' not in mod
 
 
 def test_embedded_backtick_mysql_escaped():
-    """SQL injection: embedded backtick in column name must be escaped for MySQL."""
     table = TableModel(
         name="orders",
         columns=[
@@ -190,10 +195,7 @@ def test_embedded_backtick_mysql_escaped():
             ColumnModel("value", "str", nullable=False, primary_key=False),
         ],
     )
-    files = _render_one(table, writes={}, dialect="mysql")
-    mod = files["src/tools/db/tools.py"]
-    ast.parse(mod)  # must compile
-    # Rendered SQL must contain the ESCAPED (doubled) form: `x``y`
+    mod = _render_one(table, dialect="mysql")["src/acme/db/api.py"]
+    ast.parse(mod)
     assert "`x``y`" in mod
-    # Must NOT contain raw backtick that would break out
     assert "`x`y`" not in mod

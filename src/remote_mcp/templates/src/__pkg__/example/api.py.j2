@@ -1,0 +1,20 @@
+"""Example orchestration cut vertex (returns Stripe-form JSON TypedDict)."""
+
+from __future__ import annotations
+
+from typing import Literal, TypedDict
+
+from {{ project_slug }}.example.lib import EchoRequest, compute_echo
+
+
+class EchoResult(TypedDict):
+    """Stripe-form result for echo (typed boundary contract)."""
+
+    object: Literal["echo_result"]
+    message: str
+
+
+def echo(message: str) -> EchoResult:
+    """Echo a message back. Replace with your first real capability."""
+    req = EchoRequest(message=message)
+    return {"object": "echo_result", "message": compute_echo(req)}

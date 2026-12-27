@@ -1,0 +1,16 @@
+"""Thin MCP transport adapter for {{ vertical_name }} (no business logic)."""
+
+from __future__ import annotations
+
+from fastmcp import Context, FastMCP
+
+from {{ project_slug }}.lib.tool_guard import mcp_tool
+from {{ project_slug }}.{{ vertical_name }}.api import {{ vertical_class }}Result, {{ vertical_name }}
+
+mcp_router = FastMCP("{{ vertical_name }}")
+
+
+@mcp_tool(mcp_router, name="{{ vertical_name }}")
+async def {{ vertical_name }}_tool(query: str, ctx: Context) -> {{ vertical_class }}Result:
+    """Run {{ vertical_name }}. Replace this docstring with model-facing guidance."""
+    return {{ vertical_name }}(query=query)

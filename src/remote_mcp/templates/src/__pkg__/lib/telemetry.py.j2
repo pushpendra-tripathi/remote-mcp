@@ -1,0 +1,88 @@
+"""Structured stdout JSON telemetry and optional OpenTelemetry hooks.
+
+Disposable code tree principle: zero files written inside the container/app dir.
+Never falls back to unsalted SHA-256 for bearer tokens: returns "unsalted-disabled"
+when TELEMETRY_HASH_SALT is empty.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import logging
+import sys
+from contextlib import nullcontext
+from datetime import datetime, timezone
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from {{ project_slug }} import env as pkg_env
+
+logger = logging.getLogger(__name__)
+_telemetry_logger = logging.getLogger("{{ project_slug }}.telemetry")
+
+
+def _configure_stdout_logger() -> None:
+    for h in _telemetry_logger.handlers:
+        if getattr(h, "_{{ project_slug }}_stdout", False):
+            # Follow redirected sys.stdout (e.g. pytest capsys).
+            h.setStream(sys.stdout)  # type: ignore[attr-defined]
+            return
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    handler._{{ project_slug }}_stdout = True  # type: ignore[attr-defined]
+    _telemetry_logger.addHandler(handler)
+    _telemetry_logger.setLevel(logging.INFO)
+    _telemetry_logger.propagate = False
+
+
+class TelemetryEvent(BaseModel):
+    timestamp: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    event_type: str
+    user_id: str | None = None
+    tool_name: str | None = None
+    success: bool | None = None
+    error_type: str | None = None
+    latency_ms: float | None = None
+    response_size_bytes: int | None = None
+    path: str | None = None
+    extra: dict[str, Any] = Field(default_factory=dict)
+
+
+def hash_token(token: str | None) -> str:
+    """Anonymize a Bearer token with HMAC-SHA256 using TELEMETRY_HASH_SALT.
+
+    Returns 'anonymous' for empty tokens and 'unsalted-disabled' when no salt
+    is configured (never emits an unsalted hash of a credential).
+    """
+    if not token:
+        return "anonymous"
+    raw = token[7:].strip() if token.lower().startswith("bearer ") else token.strip()
+    if not raw:
+        return "anonymous"
+    salt = pkg_env.telemetry_hash_salt().encode("utf-8")
+    if not salt:
+        return "unsalted-disabled"
+    return hmac.new(salt, raw.encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+
+
+def record_event(event: TelemetryEvent) -> None:
+    """Emit a single JSON line to stdout. Never raises."""
+    if not pkg_env.telemetry_enabled():
+        return
+    try:
+        _configure_stdout_logger()
+        _telemetry_logger.info(event.model_dump_json(exclude_none=True))
+    except Exception as exc:  # never let telemetry crash a request
+        logger.debug("Telemetry emit failed: %s", exc)
+
+
+def trace_span(name: str, attributes: dict[str, Any] | None = None):
+    """Return an OpenTelemetry span context manager when [otel] is installed."""
+    try:
+        from opentelemetry import trace
+    except ImportError:
+        return nullcontext()
+    tracer = trace.get_tracer("{{ project_slug }}")
+    return tracer.start_as_current_span(name, attributes=attributes or {})

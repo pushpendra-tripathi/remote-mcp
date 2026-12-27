@@ -1,0 +1,16 @@
+"""Thin MCP transport adapter for example (no business logic)."""
+
+from __future__ import annotations
+
+from fastmcp import Context, FastMCP
+
+from {{ project_slug }}.example.api import EchoResult, echo
+from {{ project_slug }}.lib.tool_guard import mcp_tool
+
+mcp_router = FastMCP("example")
+
+
+@mcp_tool(mcp_router, name="echo")
+async def echo_tool(message: str, ctx: Context) -> EchoResult:
+    """Echo a message back. Replace with your first real tool."""
+    return echo(message=message)

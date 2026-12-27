@@ -1,5 +1,4 @@
-# Fly.io app config — deploys {{ service_name }} MCP.
-# Docs: https://fly.io/docs/reference/configuration/
+# Fly.io app config — deploys {{ service_name }} MCP (stateless Streamable HTTP).
 app = "{{ project_name }}"
 primary_region = "iad"
 kill_signal = "SIGINT"
@@ -9,11 +8,13 @@ kill_timeout = 30
   dockerfile = "Dockerfile"
 
 [env]
+  ENV = "production"
   HOST = "0.0.0.0"
   PORT = "8001"
   WORKERS = "2"
-  AUTH_PROBE_ENABLED = "true"
-  ALLOWED_ORIGINS = "https://claude.ai,https://chatgpt.com,https://cursor.sh"
+  AUTH_MODE = "{{ auth_mode }}"
+  ALLOW_WRITES = "false"
+  ALLOWED_ORIGINS = ""
 
 [http_service]
   internal_port = 8001

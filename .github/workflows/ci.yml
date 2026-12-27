@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "dev"]
   pull_request:
 
 jobs:
@@ -29,8 +29,23 @@ jobs:
       - name: Install dependencies
         run: pip install -e ".[dev]"
 
-      - name: Run tests
-        run: pytest tests/ -v --cov=remote_mcp --cov-report=term-missing
+      - name: Run unit tests
+        run: pytest tests/ -m "not slow" -v --cov=remote_mcp --cov-report=term-missing
+
+      - name: Check import contracts
+        run: lint-imports
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -e ".[dev]"
+      - name: Run generated-project e2e suites
+        run: pytest tests/test_e2e.py tests/test_e2e_sources.py -m slow -v
 
   lint:
     runs-on: ubuntu-latest

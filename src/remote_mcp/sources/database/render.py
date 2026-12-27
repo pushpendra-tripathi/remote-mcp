@@ -69,10 +69,8 @@ class RenderTable:
     order_by_default: str
     write_ops: set[str]
     list_sql_by_order: str  # pre-rendered Python dict-literal source text
-    limit_params: str
     get_sql: str  # pre-rendered Python string-literal source text ("" if no pk)
     search_sql_by_column: str  # pre-rendered Python dict-literal source text
-    search_params: str
     insert_columns: list[RenderColumn]
     insert_sql: str  # pre-rendered Python string-literal source text
     update_columns: list[RenderColumn]
@@ -208,10 +206,8 @@ def _prepare_table(table: TableModel, dialect: str, write_ops: set[str]) -> Rend
         order_by_default=order_by_default,
         write_ops=write_ops,
         list_sql_by_order=list_sql_by_order,
-        limit_params="limit, offset",
         get_sql=get_sql,
         search_sql_by_column=search_sql_by_column,
-        search_params="value, limit",
         insert_columns=insert_columns,
         insert_sql=insert_sql,
         update_columns=update_columns,
@@ -225,7 +221,10 @@ def render_database_tools(
     dialect: str,
     generator_version: str,
     locator: str,
-) -> dict[str, str]:
+    *,
+    pkg_slug: str,
+) -> tuple[dict[str, str], list[dict[str, object]]]:
+    """Render DB schema into src/<pkg>/db/{__init__,lib,api,mcp}.py + surface.jsonl rows."""
     env = Environment(
         loader=FileSystemLoader(str(TEMPLATES_DIR)),
         undefined=StrictUndefined,
@@ -234,14 +233,65 @@ def render_database_tools(
     )
     prepared = [_prepare_table(t, dialect, writes.get(t.name, set())) for t in tables]
     ctx = {
+        "pkg_slug": pkg_slug,
         "tables": prepared,
         "dialect": dialect,
         "generator_version": generator_version,
         "locator": locator,
     }
-    return {
-        "src/tools/db/__init__.py": "",
-        "src/tools/db/db.py": env.get_template("db.py.j2").render(**ctx),
-        "src/tools/db/tools.py": env.get_template("tools.py.j2").render(**ctx),
+    files = {
+        f"src/{pkg_slug}/db/__init__.py": '"""Database vertical — namespace only."""\n',
+        f"src/{pkg_slug}/db/lib.py": env.get_template("db.py.j2").render(**ctx),
+        f"src/{pkg_slug}/db/api.py": env.get_template("api.py.j2").render(**ctx),
+        f"src/{pkg_slug}/db/mcp.py": env.get_template("tools.py.j2").render(**ctx),
         "tests/tools/test_db_tools.py": env.get_template("test_tools.py.j2").render(**ctx),
     }
+
+    surface_rows: list[dict[str, object]] = []
+    for t in prepared:
+        read_tools = [f"list_{t.name}", f"search_{t.name}"]
+        if t.pk:
+            read_tools.append(f"get_{t.name}_by_{t.pk.name}")
+        for tool_name in read_tools:
+            surface_rows.append(
+                {
+                    "id": f"db.{tool_name}",
+                    "group": "db",
+                    "layer": "tangible",
+                    "kind": "read",
+                    "scope": f"{pkg_slug}:db:read",
+                    "fn": f"{pkg_slug}.db.api.{tool_name}",
+                    "mcp": tool_name,
+                    "note": f"Generated read-only DB tool for table {t.wire_name}.",
+                }
+            )
+        if "insert" in t.write_ops:
+            tool_name = f"insert_{t.name}"
+            surface_rows.append(
+                {
+                    "id": f"db.{tool_name}",
+                    "group": "db",
+                    "layer": "tangible",
+                    "kind": "write",
+                    "scope": f"{pkg_slug}:db:write",
+                    "fn": f"{pkg_slug}.db.api.{tool_name}",
+                    "mcp": tool_name,
+                    "note": f"Generated INSERT tool for table {t.wire_name} (gated by ALLOW_WRITES).",
+                }
+            )
+        if "update" in t.write_ops and t.pk:
+            tool_name = f"update_{t.name}_by_{t.pk.name}"
+            surface_rows.append(
+                {
+                    "id": f"db.{tool_name}",
+                    "group": "db",
+                    "layer": "tangible",
+                    "kind": "write",
+                    "scope": f"{pkg_slug}:db:write",
+                    "fn": f"{pkg_slug}.db.api.{tool_name}",
+                    "mcp": tool_name,
+                    "note": f"Generated UPDATE tool for table {t.wire_name} (gated by ALLOW_WRITES).",
+                }
+            )
+
+    return files, surface_rows

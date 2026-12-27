@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-# Multi-stage build: small final image, non-root runtime.
+# Multi-stage build: small final image, non-root runtime, stateless Streamable HTTP.
 
 FROM python:3.12-slim AS builder
 
@@ -9,10 +9,9 @@ ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONUNBUFFERED=1
 
 WORKDIR /app
-COPY pyproject.toml ./
+COPY pyproject.toml README.md ./
 COPY src ./src
 COPY asgi.py ./
-COPY templates ./templates
 
 RUN python -m venv /opt/venv \
     && /opt/venv/bin/pip install --upgrade pip \
@@ -24,6 +23,7 @@ FROM python:3.12-slim AS runtime
 ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    ENV=production \
     HOST=0.0.0.0 \
     PORT=8001
 
@@ -32,12 +32,12 @@ RUN groupadd --system app && useradd --system --gid app --home /home/app --creat
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder /app /app
 WORKDIR /app
-RUN chown -R app:app /app
 
+# Code tree stays read-only relative to the runtime user (disposable code tree).
 USER app
 EXPOSE 8001
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD python -c "import urllib.request,sys; urllib.request.urlopen('http://127.0.0.1:'+__import__('os').environ.get('PORT','8001')+'/health').read()" || exit 1
+    CMD python -c "import os,urllib.request; urllib.request.urlopen('http://127.0.0.1:'+os.environ.get('PORT','8001')+'/health').read()" || exit 1
 
 CMD ["sh", "-c", "exec uvicorn asgi:application --host ${HOST:-0.0.0.0} --port ${PORT:-8001} --workers ${WORKERS:-2} --lifespan on"]

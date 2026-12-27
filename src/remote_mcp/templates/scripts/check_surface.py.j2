@@ -1,0 +1,207 @@
+"""Validate src/{{ project_slug }}/surface.jsonl against the codebase.
+
+Static checks (stdlib-only; run with --static-only when project deps aren't installed):
+  - Required fields present on every row (totality)
+  - Unique id and unique mcp tool name
+  - Valid kind (read|write|job), layer (tangible|orchestration)
+  - Scope matches {{ project_slug }}:<group>:<tier> exactly
+  - Write/job rows require :write or :admin scope tier
+  - No orphan vertical directories carrying mcp.py absent from surface.jsonl
+  - Declared mcp tool name appears in a @mcp_tool(..., name=...) decorator in <group>/mcp.py
+
+Import checks (default; disabled with --static-only):
+  - Every declared fn imports and exposes a return type annotation (typed boundary contract)
+  - Every declared mcp vertical exposes mcp_router in <pkg>.<group>.mcp
+
+Read-only and exit-code-pure.
+"""
+
+from __future__ import annotations
+
+import ast
+import importlib
+import inspect
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+_PKG_SLUG = "{{ project_slug }}"
+_REQUIRED_FIELDS = ("id", "group", "layer", "kind", "scope", "fn", "mcp", "note")
+_VALID_LAYERS = {"tangible", "orchestration"}
+_VALID_KINDS = {"read", "write", "job"}
+_VALID_TIERS = {"read", "write", "admin"}
+_SURFACE_FILE = Path(f"src/{_PKG_SLUG}/surface.jsonl")
+
+
+def _load_rows(surface_path: Path) -> tuple[list[dict[str, Any]], list[str]]:
+    issues: list[str] = []
+    rows: list[dict[str, Any]] = []
+    if not surface_path.exists():
+        return [], [f"{surface_path}: missing surface.jsonl"]
+
+    for lineno, raw in enumerate(surface_path.read_text(encoding="utf-8").splitlines(), start=1):
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError as exc:
+            issues.append(f"{surface_path}:{lineno}: invalid JSON ({exc})")
+            continue
+        if not isinstance(row, dict):
+            issues.append(f"{surface_path}:{lineno}: row must be a JSON object")
+            continue
+        rows.append(row)
+    return rows, issues
+
+
+def _declared_mcp_tools_in_file(mcp_file: Path) -> set[str]:
+    """Extract tool names passed to @mcp_tool(..., name='...') statically via AST."""
+    tree = ast.parse(mcp_file.read_text(encoding="utf-8"), filename=str(mcp_file))
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for dec in node.decorator_list:
+                if (
+                    isinstance(dec, ast.Call)
+                    and isinstance(dec.func, ast.Name)
+                    and dec.func.id == "mcp_tool"
+                ):
+                    for kw in dec.keywords:
+                        if kw.arg == "name" and isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                            found.add(kw.value.value)
+    return found
+
+
+def findings(root: Path, *, check_imports: bool = True) -> list[str]:
+    """Return human-readable findings. Empty list means clean."""
+    surface_path = root / _SURFACE_FILE
+    rows, issues = _load_rows(surface_path)
+    if issues and not rows:
+        return issues
+
+    seen_ids: set[str] = set()
+    seen_mcp: set[str] = set()
+    declared_groups: set[str] = set()
+    mcp_tools_cache: dict[Path, set[str]] = {}
+    pkg_dir = root / "src" / _PKG_SLUG
+
+    if check_imports:
+        src_dir = str(root / "src")
+        if src_dir not in sys.path:
+            sys.path.insert(0, src_dir)
+
+    for idx, row in enumerate(rows, start=1):
+        row_id = row.get("id", f"<row {idx}>")
+        missing = [k for k in _REQUIRED_FIELDS if k not in row]
+        if missing:
+            issues.append(f"surface.jsonl[{row_id}]: missing required field(s): {', '.join(missing)}")
+            continue
+
+        if row["id"] in seen_ids:
+            issues.append(f"surface.jsonl[{row_id}]: duplicate id")
+        seen_ids.add(row["id"])
+
+        group = row["group"]
+        declared_groups.add(group)
+
+        if row["layer"] not in _VALID_LAYERS:
+            issues.append(f"surface.jsonl[{row_id}]: invalid layer {row['layer']!r}")
+
+        kind = row["kind"]
+        if kind not in _VALID_KINDS:
+            issues.append(f"surface.jsonl[{row_id}]: invalid kind {kind!r}")
+
+        scope = row["scope"]
+        parts = scope.split(":") if isinstance(scope, str) else []
+        if len(parts) != 3 or parts[0] != _PKG_SLUG or parts[1] != group:
+            issues.append(
+                f"surface.jsonl[{row_id}]: scope {scope!r} must match '{_PKG_SLUG}:{group}:<tier>'"
+            )
+        else:
+            tier = parts[2]
+            if tier not in _VALID_TIERS:
+                issues.append(f"surface.jsonl[{row_id}]: invalid scope tier {tier!r}")
+            elif kind in {"write", "job"} and tier not in {"write", "admin"}:
+                issues.append(
+                    f"surface.jsonl[{row_id}]: kind={kind!r} requires scope tier write or admin, got {tier!r}"
+                )
+
+        mcp_name = row["mcp"]
+        if mcp_name is None:
+            if not str(row.get("note") or "").strip():
+                issues.append(f"surface.jsonl[{row_id}]: mcp=null requires a non-empty note")
+        else:
+            if mcp_name in seen_mcp:
+                issues.append(f"surface.jsonl[{row_id}]: duplicate mcp tool name {mcp_name!r}")
+            seen_mcp.add(mcp_name)
+
+            mcp_file = pkg_dir / group / "mcp.py"
+            if not mcp_file.is_file():
+                issues.append(f"surface.jsonl[{row_id}]: missing {mcp_file.relative_to(root)}")
+            else:
+                if mcp_file not in mcp_tools_cache:
+                    mcp_tools_cache[mcp_file] = _declared_mcp_tools_in_file(mcp_file)
+                if mcp_name not in mcp_tools_cache[mcp_file]:
+                    issues.append(
+                        f"surface.jsonl[{row_id}]: tool {mcp_name!r} not registered with @mcp_tool(..., name={mcp_name!r}) in {mcp_file.relative_to(root)}"
+                    )
+
+        if check_imports:
+            fn_path = row["fn"]
+            if not isinstance(fn_path, str) or "." not in fn_path:
+                issues.append(f"surface.jsonl[{row_id}]: invalid fn {fn_path!r}")
+                continue
+            mod_name, attr = fn_path.rsplit(".", 1)
+            try:
+                mod = importlib.import_module(mod_name)
+                fn = getattr(mod, attr)
+            except Exception as exc:
+                issues.append(f"surface.jsonl[{row_id}]: cannot import fn {fn_path!r}: {exc}")
+                continue
+            sig = inspect.signature(fn)
+            if sig.return_annotation is inspect.Signature.empty:
+                issues.append(
+                    f"surface.jsonl[{row_id}]: fn {fn_path!r} lacks a return annotation (typed boundary contract)"
+                )
+
+            if mcp_name is not None:
+                mcp_mod_name = f"{_PKG_SLUG}.{group}.mcp"
+                try:
+                    mcp_mod = importlib.import_module(mcp_mod_name)
+                    if not hasattr(mcp_mod, "mcp_router"):
+                        issues.append(f"surface.jsonl[{row_id}]: {mcp_mod_name} missing mcp_router")
+                except Exception as exc:
+                    issues.append(f"surface.jsonl[{row_id}]: cannot import {mcp_mod_name}: {exc}")
+
+    # Check for orphan vertical mcp.py files absent from surface.jsonl
+    if pkg_dir.exists():
+        for mcp_file in sorted(pkg_dir.glob("*/mcp.py")):
+            group = mcp_file.parent.name
+            if group not in declared_groups:
+                issues.append(
+                    f"{mcp_file.relative_to(root)}: orphan mcp.py not declared in surface.jsonl"
+                )
+
+    return issues
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(argv or [])
+    static_only = "--static-only" in args
+    positional = [a for a in args if a != "--static-only"]
+    root = Path(positional[0]) if positional else Path(".")
+    issues = findings(root.resolve(), check_imports=not static_only)
+    for item in issues:
+        print(item)
+    if issues:
+        print(f"\ncheck_surface: fail ({len(issues)} issue(s))")
+        return 1
+    mode = "static" if static_only else "full"
+    print(f"check_surface ({mode}): pass")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

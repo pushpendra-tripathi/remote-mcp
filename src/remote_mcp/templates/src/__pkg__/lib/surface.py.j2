@@ -1,0 +1,46 @@
+"""Stdlib-only loader and lookup index for surface.jsonl (single source of truth)."""
+
+from __future__ import annotations
+
+import json
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+_SURFACE_PATH = Path(__file__).resolve().parent.parent / "surface.jsonl"
+
+
+@lru_cache(maxsize=1)
+def load_surface_rows() -> tuple[dict[str, Any], ...]:
+    """Load declared capability rows from surface.jsonl once per process."""
+    if not _SURFACE_PATH.is_file():
+        raise FileNotFoundError(f"Missing capability manifest: {_SURFACE_PATH}")
+    rows: list[dict[str, Any]] = []
+    for raw in _SURFACE_PATH.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if line:
+            rows.append(json.loads(line))
+    return tuple(rows)
+
+
+@lru_cache(maxsize=1)
+def _tool_index() -> dict[str, dict[str, Any]]:
+    return {
+        row["mcp"]: row
+        for row in load_surface_rows()
+        if row.get("mcp") is not None
+    }
+
+
+def get_tool_spec(mcp_name: str) -> dict[str, Any]:
+    """Return the surface.jsonl row for an MCP tool name; fail closed if absent."""
+    spec = _tool_index().get(mcp_name)
+    if spec is None:
+        raise RuntimeError(f"Tool {mcp_name!r} is not declared in surface.jsonl")
+    return spec
+
+
+@lru_cache(maxsize=1)
+def supported_scopes() -> tuple[str, ...]:
+    """Unique sorted scopes declared across all rows in surface.jsonl."""
+    return tuple(sorted({row["scope"] for row in load_surface_rows() if row.get("scope")}))

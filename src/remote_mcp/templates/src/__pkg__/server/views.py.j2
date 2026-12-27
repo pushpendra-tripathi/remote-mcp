@@ -1,0 +1,65 @@
+"""HTTP views: /health, RFC 9728 protected resource metadata, landing page."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
+
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.templating import Jinja2Templates
+
+from {{ project_slug }} import env as pkg_env
+from {{ project_slug }}.lib.surface import supported_scopes
+
+# Packaged inside src/<pkg>/templates so wheel & editable installs resolve identically.
+_TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"
+_templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
+
+
+def _package_version() -> str:
+    try:
+        return version("{{ project_name }}")
+    except PackageNotFoundError:
+        return "0.0.0+local"
+
+
+async def health(_: Request) -> JSONResponse:
+    """Liveness endpoint (version read from package metadata — single source of truth)."""
+    raw_name = "{{ service_name }}"
+    display_name = raw_name if raw_name.lower().endswith("mcp") else f"{raw_name} MCP"
+    return JSONResponse(
+        {
+            "status": "ok",
+            "service": display_name,
+            "version": _package_version(),
+        }
+    )
+
+
+async def oauth_protected_resource(_: Request) -> JSONResponse:
+    """RFC 9728 — OAuth 2.0 Protected Resource Metadata (Resource Server only)."""
+    payload: dict[str, object] = {
+        "resource": pkg_env.mcp_public_url(),
+        "bearer_methods_supported": ["header"],
+        "scopes_supported": pkg_env.auth_scopes_supported() or list(supported_scopes()),
+    }
+    issuer = pkg_env.auth_issuer_url()
+    if issuer:
+        payload["authorization_servers"] = [issuer]
+    return JSONResponse(payload)
+
+
+async def root_ui(request: Request):
+    """Landing page showing the Streamable HTTP endpoint."""
+    return _templates.TemplateResponse(
+        request=request,
+        name="index.html",
+        context={
+            "year": datetime.now(timezone.utc).year,
+            "mcp_public_url": pkg_env.mcp_public_url(),
+            "logo_uri": pkg_env.logo_uri(),
+            "support_email": pkg_env.support_email(),
+        },
+    )

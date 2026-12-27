@@ -1,0 +1,16 @@
+"""{{ vertical_name }} domain records and pure computation (no transport, no env)."""
+
+from __future__ import annotations
+
+from pydantic import BaseModel, Field
+
+
+class {{ vertical_class }}Request(BaseModel):
+    """Parsed external input for {{ vertical_name }}."""
+
+    query: str = Field(..., min_length=1, max_length=500, description="Input text to process.")
+
+
+def compute_{{ vertical_name }}(req: {{ vertical_class }}Request) -> dict[str, str]:
+    """Pure worker function. Replace with your domain logic."""
+    return {"value": req.query.strip()}

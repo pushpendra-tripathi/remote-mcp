@@ -4,13 +4,13 @@ build-backend = "hatchling.build"
 
 [project]
 name = "remote-mcp"
-version = "1.0.0"
-description = "Scaffold a production-ready remote MCP (Model Context Protocol) server with OAuth, RFC 8414/9728 discovery, retry, telemetry, and tests — in one command. Zero runtime dependency on this package."
+version = "2.0.0"
+description = "Scaffold a production-ready remote MCP server (stateless Streamable HTTP, OAuth 2.1 Resource Server, OpenAPI & DB generators, typed boundary contracts, and enforced layered architecture) — zero runtime dependency on this package."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Pushpendra Tripathi" }]
-keywords = ["mcp", "fastmcp", "remote", "oauth", "scaffold", "cli", "model-context-protocol", "ai"]
+keywords = ["mcp", "fastmcp", "remote", "oauth", "openapi", "database", "scaffold", "cli", "model-context-protocol", "ai"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
@@ -58,6 +58,7 @@ dev = [
     "pytest>=8",
     "pytest-cov>=6",
     "pytest-timeout>=2.3",
+    "import-linter>=2.1",
     "ruff>=0.7",
     "pyyaml>=6.0",
     "httpx>=0.27",
@@ -82,16 +83,11 @@ include = [
     "pyproject.toml",
 ]
 
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
 ]
-
-[tool.black]
-line-length = 100
-target-version = ["py310"]
 
 [tool.ruff]
 line-length = 100
@@ -99,7 +95,22 @@ target-version = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
-ignore = ["E501", "B008"]  # B008: Typer uses function defaults by design
+ignore = ["E501", "B008"]
 
 [tool.ruff.lint.per-file-ignores]
 "src/remote_mcp/templates/**" = ["F", "E", "W", "I", "UP", "B", "SIM", "RUF"]
+"src/remote_mcp/snippets/**" = ["F", "E", "W", "I", "UP", "B", "SIM", "RUF"]
+"src/remote_mcp/templates_sources/**" = ["F", "E", "W", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.importlinter]
+root_package = "remote_mcp"
+
+[[tool.importlinter.contracts]]
+name = "remote_mcp: cli over scaffold over sources over presets"
+type = "layers"
+layers = [
+    "remote_mcp.cli",
+    "remote_mcp.scaffold",
+    "remote_mcp.sources",
+    "remote_mcp.presets",
+]

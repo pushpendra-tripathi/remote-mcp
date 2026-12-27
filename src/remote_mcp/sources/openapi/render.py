@@ -175,8 +175,15 @@ def render_openapi_tools(
     operations: list[OperationModel],
     generator_version: str,
     locator: str,
-) -> dict[str, str]:
+    *,
+    pkg_slug: str,
+) -> tuple[dict[str, str], list[dict[str, object]], list[str]]:
+    """Render OpenAPI operations into co-located src/<pkg>/<vertical>/{__init__,api,mcp}.py.
+
+    Returns (files, surface_rows, verticals).
+    """
     env = _env()
+    api_tpl = env.get_template("api.py.j2")
     tool_tpl = env.get_template("tool.py.j2")
     test_tpl = env.get_template("test_tool.py.j2")
 
@@ -186,16 +193,43 @@ def render_openapi_tools(
     for op in prepared:
         groups.setdefault(_group_of(op), []).append(op)
 
-    files: dict[str, str] = {f"src/tools/{api_slug}/__init__.py": ""}
+    files: dict[str, str] = {}
+    surface_rows: list[dict[str, object]] = []
+    verticals: list[str] = []
+
     for group, ops in sorted(groups.items()):
+        vertical = f"{api_slug}_{group}"
+        verticals.append(vertical)
         ctx = {
+            "pkg_slug": pkg_slug,
             "api_slug": api_slug,
             "group": group,
-            "router_name": f"{api_slug}_{group}_router",
+            "vertical": vertical,
             "operations": ops,
             "generator_version": generator_version,
             "locator": locator,
         }
-        files[f"src/tools/{api_slug}/{group}.py"] = tool_tpl.render(**ctx)
-        files[f"tests/tools/test_{api_slug}_{group}.py"] = test_tpl.render(**ctx)
-    return files
+        files[f"src/{pkg_slug}/{vertical}/__init__.py"] = (
+            f'"""{vertical} OpenAPI vertical — namespace only."""\n'
+        )
+        files[f"src/{pkg_slug}/{vertical}/api.py"] = api_tpl.render(**ctx)
+        files[f"src/{pkg_slug}/{vertical}/mcp.py"] = tool_tpl.render(**ctx)
+        files[f"tests/tools/test_{vertical}.py"] = test_tpl.render(**ctx)
+
+        for op in ops:
+            is_read = op.method.lower() in {"get", "head", "options"}
+            kind = "read" if is_read else "write"
+            tier = "read" if is_read else "write"
+            surface_rows.append(
+                {
+                    "id": f"{vertical}.{op.func_name}",
+                    "group": vertical,
+                    "layer": "tangible",
+                    "kind": kind,
+                    "scope": f"{pkg_slug}:{vertical}:{tier}",
+                    "fn": f"{pkg_slug}.{vertical}.api.{op.func_name}",
+                    "mcp": op.func_name,
+                    "note": f"Generated from OpenAPI {op.method.upper()} {op.path}.",
+                }
+            )
+    return files, surface_rows, verticals

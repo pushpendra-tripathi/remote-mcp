@@ -1,0 +1,44 @@
+"""Typed error hierarchy for {{ service_name }} (sink module — zero upward imports).
+
+public_message is safe to return to MCP clients (isError=true).
+internal_detail is logged only and NEVER sent over the wire.
+"""
+
+from __future__ import annotations
+
+
+class {{ class_prefix }}Error(Exception):
+    """Base error with explicit public vs internal split."""
+
+    http_status: int = 500
+    error_code: str = "{{ project_slug | upper }}_ERROR"
+
+    def __init__(self, message: str, *, internal_detail: str | None = None) -> None:
+        super().__init__(message)
+        self.public_message = message
+        self.internal_detail = internal_detail
+
+
+class AuthError({{ class_prefix }}Error):
+    http_status = 401
+    error_code = "AUTH_ERROR"
+
+
+class ForbiddenError({{ class_prefix }}Error):
+    http_status = 403
+    error_code = "PERMISSION_DENIED"
+
+
+class ValidationError({{ class_prefix }}Error):
+    http_status = 422
+    error_code = "VALIDATION_ERROR"
+
+
+class BackendError({{ class_prefix }}Error):
+    http_status = 502
+    error_code = "BACKEND_ERROR"
+
+
+class RateLimitError({{ class_prefix }}Error):
+    http_status = 429
+    error_code = "RATE_LIMITED"

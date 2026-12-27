@@ -1,0 +1,109 @@
+"""Starlette + FastMCP 4 stateless Streamable HTTP app factory (/mcp)."""
+
+from __future__ import annotations
+
+import importlib
+import logging
+import sys
+
+import uvicorn
+from fastmcp import FastMCP
+from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.cors import CORSMiddleware
+from starlette.routing import Mount, Route
+
+from {{ project_slug }} import env as pkg_env
+from {{ project_slug }}.lib.surface import load_surface_rows
+from {{ project_slug }}.server.lifespan import make_combined_lifespan
+from {{ project_slug }}.server.middleware import RequireAuthMiddleware, TelemetryMiddleware
+from {{ project_slug }}.server.views import health, oauth_protected_resource, root_ui
+
+MCP_PATH = "/mcp"
+
+_OAUTH_RESOURCE_PATHS = (
+    "/.well-known/oauth-protected-resource",
+    "/.well-known/oauth-protected-resource/mcp",
+)
+
+
+def configure_logging() -> None:
+    """Configure root logger to stdout (12-factor / disposable code tree)."""
+    logging.basicConfig(
+        stream=sys.stdout,
+        level=getattr(logging, pkg_env.log_level(), logging.INFO),
+        format="%(asctime)s [%(levelname)-8s] %(name)s %(message)s",
+        datefmt="%Y-%m-%dT%H:%M:%S",
+    )
+
+
+def build_mcp_server() -> FastMCP:
+    """Instantiate FastMCP and mount every vertical declared in surface.jsonl."""
+    server = FastMCP(
+        "{{ service_name }}",
+        instructions=(
+            "You are connected to the {{ service_name }} remote MCP server. "
+            "All tools require an OAuth 2.1 Bearer token with the required scope."
+        ),
+    )
+
+    mounted: set[str] = set()
+    for row in load_surface_rows():
+        group = row.get("group")
+        if row.get("mcp") is None or not group or group in mounted:
+            continue
+        mod = importlib.import_module(f"{{ project_slug }}.{group}.mcp")
+        server.mount(mod.mcp_router)
+        mounted.add(group)
+
+    return server
+
+
+def create_app() -> Starlette:
+    """Create the combined Starlette + stateless Streamable HTTP MCP ASGI app."""
+    configure_logging()
+    mcp_server = build_mcp_server()
+    mcp_app = mcp_server.http_app(path=MCP_PATH, stateless_http=True)
+
+    routes = [
+        Route("/health", health, methods=["GET"]),
+        Route("/", root_ui, methods=["GET"]),
+        *[Route(p, oauth_protected_resource, methods=["GET"]) for p in _OAUTH_RESOURCE_PATHS],
+    ]
+
+    app = Starlette(
+        routes=routes,
+        middleware=[
+            Middleware(
+                CORSMiddleware,
+                allow_origins=pkg_env.allowed_origins(),
+                allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+                allow_headers=["*"],
+                expose_headers=["Mcp-Session-Id", "WWW-Authenticate"],
+            ),
+            Middleware(TelemetryMiddleware),
+            Middleware(RequireAuthMiddleware),
+        ],
+        lifespan=make_combined_lifespan(mcp_app),
+    )
+    app.routes.append(Mount("/", app=mcp_app))
+    return app
+
+
+app = create_app()
+
+
+def run() -> None:
+    """CLI entrypoint (auto-reload enabled only outside production)."""
+    uvicorn.run(
+        "{{ project_slug }}.server.app:app",
+        host=pkg_env.host(),
+        port=pkg_env.port(),
+        log_level=pkg_env.log_level().lower(),
+        lifespan="on",
+        reload=not pkg_env.is_production(),
+    )
+
+
+if __name__ == "__main__":
+    run()

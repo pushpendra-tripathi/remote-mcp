@@ -5,62 +5,70 @@ Owned code: no runtime dependency on remote-mcp.
 SECURITY MODEL: API tools act as the caller; database tools act as the server.
 These tools run with the server's DATABASE_URL credentials — whatever the
 MCP-layer auth admits can read every allowlisted table.
+All configuration is read through the single environment warehouse ({{ pkg_slug }}.env).
 """
 from __future__ import annotations
 
 import asyncio
-import logging
-import os
 from typing import Any
 
-logger = logging.getLogger(__name__)
-
-# Configurable via env vars: DB_MAX_ROWS caps rows returned per call;
-# db_statement_timeout_ms (read from DB_STATEMENT_TIMEOUT_MS) caps how long a
-# single statement may run before this module raises asyncio.TimeoutError.
-DB_MAX_ROWS = int(os.environ.get("DB_MAX_ROWS", "200"))
-_TIMEOUT_S = int(os.environ.get("DB_STATEMENT_TIMEOUT_MS", "5000")) / 1000.0
-
-if os.environ.get("AUTH_MODE", "passthrough").lower() == "none":
-    logger.warning(
-        "db tools are mounted with AUTH_MODE=none: every unauthenticated caller "
-        "can read all allowlisted tables with the server's credentials."
-    )
+from {{ pkg_slug }} import env as pkg_env
 
 
 def _database_url() -> str:
-    url = os.environ.get("DATABASE_URL", "")
+    url = pkg_env.database_url()
     if not url:
         raise RuntimeError("DATABASE_URL is not set; db tools cannot run.")
     return url
 
 {% if dialect == "sqlite" %}
 
-async def _execute(sql: str, params: tuple) -> tuple[list[str], list[tuple]]:
+async def _execute_query(sql: str, params: tuple, max_rows: int) -> tuple[list[str], list[tuple]]:
     import aiosqlite
 
     path = _database_url().replace("sqlite:///", "", 1)
     async with aiosqlite.connect(path) as conn:
         cursor = await conn.execute(sql, params)
         columns = [d[0] for d in cursor.description] if cursor.description else []
-        rows = await cursor.fetchmany(DB_MAX_ROWS)
-        await conn.commit()
+        rows = await cursor.fetchmany(max_rows)
         return columns, [tuple(r) for r in rows]
+
+
+async def _execute_write(sql: str, params: tuple) -> int:
+    import aiosqlite
+
+    path = _database_url().replace("sqlite:///", "", 1)
+    async with aiosqlite.connect(path) as conn:
+        cursor = await conn.execute(sql, params)
+        await conn.commit()
+        return max(0, int(cursor.rowcount or 0))
 {% elif dialect == "postgresql" %}
 
-async def _execute(sql: str, params: tuple) -> tuple[list[str], list[tuple]]:
+async def _execute_query(sql: str, params: tuple, max_rows: int) -> tuple[list[str], list[tuple]]:
     import asyncpg
 
     conn = await asyncpg.connect(_database_url())
     try:
         records = await conn.fetch(sql, *params)
         columns = list(records[0].keys()) if records else []
-        return columns, [tuple(r) for r in records[:DB_MAX_ROWS]]
+        return columns, [tuple(r) for r in records[:max_rows]]
+    finally:
+        await conn.close()
+
+
+async def _execute_write(sql: str, params: tuple) -> int:
+    import asyncpg
+
+    conn = await asyncpg.connect(_database_url())
+    try:
+        status = await conn.execute(sql, *params)
+        parts = status.split()
+        return int(parts[-1]) if parts and parts[-1].isdigit() else 0
     finally:
         await conn.close()
 {% elif dialect == "mysql" %}
 
-async def _execute(sql: str, params: tuple) -> tuple[list[str], list[tuple]]:
+async def _execute_query(sql: str, params: tuple, max_rows: int) -> tuple[list[str], list[tuple]]:
     import urllib.parse
 
     import aiomysql
@@ -74,20 +82,40 @@ async def _execute(sql: str, params: tuple) -> tuple[list[str], list[tuple]]:
         async with conn.cursor() as cursor:
             await cursor.execute(sql, params)
             columns = [d[0] for d in cursor.description] if cursor.description else []
-            rows = await cursor.fetchmany(DB_MAX_ROWS)
-            await conn.commit()
+            rows = await cursor.fetchmany(max_rows)
             return columns, [tuple(r) for r in rows]
+    finally:
+        conn.close()
+
+
+async def _execute_write(sql: str, params: tuple) -> int:
+    import urllib.parse
+
+    import aiomysql
+
+    u = urllib.parse.urlparse(_database_url())
+    conn = await aiomysql.connect(
+        host=u.hostname, port=u.port or 3306, user=u.username,
+        password=u.password or "", db=u.path.lstrip("/"),
+    )
+    try:
+        async with conn.cursor() as cursor:
+            affected = await cursor.execute(sql, params)
+            await conn.commit()
+            return max(0, int(affected or 0))
     finally:
         conn.close()
 {% endif %}
 
-async def run_query(sql: str, params: tuple = ()) -> list[dict[str, Any]]:
+async def run_query(sql: str, params: tuple = (), *, max_rows: int | None = None) -> list[dict[str, Any]]:
     """Row-capped, timeout-wrapped read. Returns list of dicts."""
-    columns, rows = await asyncio.wait_for(_execute(sql, params), timeout=_TIMEOUT_S)
+    cap = max_rows if max_rows is not None else pkg_env.db_max_rows()
+    timeout_s = pkg_env.db_statement_timeout_ms() / 1000.0
+    columns, rows = await asyncio.wait_for(_execute_query(sql, params, cap), timeout=timeout_s)
     return [dict(zip(columns, row)) for row in rows]
 
 
 async def run_write(sql: str, params: tuple = ()) -> int:
-    """Timeout-wrapped write. Returns affected/returned row count."""
-    _, rows = await asyncio.wait_for(_execute(sql, params), timeout=_TIMEOUT_S)
-    return len(rows)
+    """Timeout-wrapped write. Returns affected row count."""
+    timeout_s = pkg_env.db_statement_timeout_ms() / 1000.0
+    return await asyncio.wait_for(_execute_write(sql, params), timeout=timeout_s)

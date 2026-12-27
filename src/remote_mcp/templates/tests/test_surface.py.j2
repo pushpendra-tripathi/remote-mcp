@@ -1,0 +1,47 @@
+"""Boundary-type conformance, write rail, and scope enforcement tests."""
+
+from __future__ import annotations
+
+import pytest
+from fastmcp.exceptions import ToolError
+
+from {{ project_slug }} import env as pkg_env
+from {{ project_slug }}.example.api import EchoResult, echo
+from {{ project_slug }}.lib.auth import TokenClaims, current_token_claims
+from {{ project_slug }}.lib.schema import conforms, output_schema_for
+from {{ project_slug }}.lib.tool_guard import enforce_access
+
+
+def test_echo_conforms_to_declared_stripe_form_result():
+    result = echo("hello")
+    assert result["object"] == "echo_result"
+    assert conforms(result, EchoResult)
+
+
+def test_output_schema_generated_from_return_annotation():
+    schema = output_schema_for(echo)
+    assert schema is not None
+    assert schema["type"] == "object"
+    assert "object" in schema["properties"]
+    assert "message" in schema["properties"]
+
+
+def test_write_rail_blocks_writes_by_default(monkeypatch):
+    monkeypatch.setenv(pkg_env.ALLOW_WRITES_ENV, "false")
+    tok = current_token_claims.set(
+        TokenClaims(subject="u1", scopes=frozenset({"{{ project_slug }}:items:write"}))
+    )
+    try:
+        with pytest.raises(ToolError, match="Write operations are disabled"):
+            enforce_access({"kind": "write", "scope": "{{ project_slug }}:items:write"})
+    finally:
+        current_token_claims.reset(tok)
+
+
+def test_scope_gate_denies_missing_scope():
+    tok = current_token_claims.set(TokenClaims(subject="u1", scopes=frozenset()))
+    try:
+        with pytest.raises(ToolError, match="Insufficient scope"):
+            enforce_access({"kind": "read", "scope": "{{ project_slug }}:example:read"})
+    finally:
+        current_token_claims.reset(tok)

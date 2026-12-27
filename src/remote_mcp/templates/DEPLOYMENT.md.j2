@@ -1,109 +1,50 @@
 # {{ service_name }} MCP — Deployment
 
-## Local Development
+## Local development
 
 ```bash
 cp env.example .env
-# Edit .env with your values
-python -m venv venv && source venv/bin/activate
+python -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 uvicorn asgi:application --reload --host 127.0.0.1 --port 8001 --lifespan on
 ```
 
-Server starts at http://localhost:8001. MCP endpoint: http://localhost:8001/mcp.
+MCP endpoint: `http://localhost:8001/mcp` (stateless Streamable HTTP).
 
-## Environment Variables
+## Production requirements (`ENV=production`)
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `API_BASE_URL` | `https://api.example.com` | Upstream API URL |
-| `AUTH_MODE` | `passthrough` | none \| passthrough \| jwt — auth enforcement mode |
-| `OAUTH_JWKS_URL` | `` | JWKS endpoint, required when AUTH_MODE=jwt |
-| `JWT_AUDIENCE` | `` | JWT aud claim to enforce; defaults to MCP_PUBLIC_URL |
-| `AUTH_PROBE_PATH` | `/health/` | Endpoint to validate Bearer tokens |
-| `AUTH_PROBE_ENABLED` | `false` | Enable token probe on MCP connect |
-| `MCP_PUBLIC_URL` | `http://localhost:8001/mcp` | Public MCP URL (shown in landing page) |
-| `OAUTH_ISSUER_URL` | `http://localhost:8001` | OAuth issuer for RFC 8414 discovery |
-| `OAUTH_AUTHORIZE_PATH` | `/o/authorize/` | OAuth authorize endpoint (relative or full URL) |
-| `OAUTH_TOKEN_PATH` | `/o/token/` | OAuth token endpoint |
-| `OAUTH_REGISTRATION_PATH` | `/o/register/` | Dynamic client registration endpoint |
-| `OAUTH_SCOPES_SUPPORTED` | `read` | Comma-separated scope list |
-| `LOGO_URI` | `` | Logo URI for OAuth discovery (optional) |
-| `HOST` | `127.0.0.1` | Bind host |
-| `PORT` | `8001` | Bind port |
-| `LOG_LEVEL` | `INFO` | Logging level |
-| `ALLOWED_ORIGINS` | `https://claude.ai,...` | CORS allowed origins |
-| `TELEMETRY_ENABLED` | `true` | Enable JSONL telemetry |
-| `TELEMETRY_HASH_SALT` | `` | HMAC salt for user-id hashing (set per-deployment) |
+Startup validation (`env.validate()`) fails closed when required settings are missing:
 
-## Security model
+- `ENV=production`
+- `MCP_PUBLIC_URL=https://mcp.example.com/mcp` (canonical URI, RFC 8707 audience / RFC 9728 resource)
+- `AUTH_ISSUER_URL=https://auth.example.com`
+- `TELEMETRY_HASH_SALT=<32+ random bytes>`
+- For `AUTH_MODE=introspect` (default): `AUTH_INTROSPECTION_URL`, `AUTH_INTROSPECTION_CLIENT_ID`, `AUTH_INTROSPECTION_CLIENT_SECRET`
+- For `AUTH_MODE=jwt`: `AUTH_JWKS_URL` (`pyjwt[crypto]` is included automatically when scaffolded with `--auth-mode jwt`; otherwise install with `pip install ".[jwt]"`)
+- For `AUTH_MODE=passthrough` (opt-in legacy): `API_BASE_URL`, `AUTH_PASSTHROUGH_SCOPES` (`AUTH_PROBE_PATH` defaults to `/health/`)
 
-**API tools act as the caller; database tools act as the server.** API-backed
-tools forward the caller's Bearer token, so your backend enforces the
-caller's permissions. Database tools (added via `remote-mcp add database`)
-run with the server's own `DATABASE_URL` credentials — anything the MCP
-layer admits can read every allowlisted table. Keep the allowlist tight and
-leave writes opt-in.
+## Write rail
+
+Tools with `kind: "write"` or `kind: "job"` in `surface.jsonl` are **disabled by default** and return `isError: true`. Set `ALLOW_WRITES=true` explicitly when you want mutations enabled.
 
 ## Docker
 
-A production-ready `Dockerfile` ships with the project.
-
 ```bash
 docker build -t {{ project_name }} .
-docker run --rm -p 8001:8001 --env-file .env {{ project_name }}
+docker run --rm -p 8001:8001 --env-file .env --read-only --tmpfs /tmp {{ project_name }}
 ```
 
-Override workers via `WORKERS` env (default 2). Container runs as non-root `app` user.
+Application logs and structured JSON telemetry events emit to `stdout` — zero files written inside the container image.
+Stateless Streamable HTTP runs cleanly with `WORKERS=2+` behind any load balancer.
 
-## Production (Render / Railway / Fly.io)
+## Connecting MCP clients
 
-Set environment variables in your platform dashboard. Key production settings:
-
-```
-API_BASE_URL=https://your-api.example.com
-MCP_PUBLIC_URL=https://your-mcp-server.example.com/mcp
-OAUTH_ISSUER_URL=https://your-api.example.com
-AUTH_PROBE_ENABLED=true
-AUTH_PROBE_PATH=/health/
-TELEMETRY_HASH_SALT=<32+ random bytes, base64>
-HOST=0.0.0.0
-PORT=8001
-```
-
-Start command (no Docker):
-```
-uvicorn asgi:application --host 0.0.0.0 --port 8001 --workers 2 --lifespan on
-```
-
-## Local debugging with MCP Inspector
-
-The scaffold includes an `mcp.json` preset:
-
+**Claude Code:**
 ```bash
-npx @modelcontextprotocol/inspector --config ./mcp.json
+claude mcp add {{ project_name }} --transport http https://mcp.example.com/mcp
 ```
 
-Set a Bearer token in the Inspector UI to exercise authenticated tools.
-
-## Connecting to Claude
-
-**Claude.ai (Web):** Settings → Connectors → Add → Custom → Web
-- Remote MCP Server URL: `https://your-mcp-server.example.com/mcp`
-
-**Claude Desktop** (`~/Library/Application Support/Claude/claude_desktop_config.json`):
-```json
-{
-  "mcpServers": {
-    "{{ project_name }}": {
-      "command": "npx",
-      "args": ["-y", "mcp-remote@latest", "https://your-mcp-server.example.com/mcp"]
-    }
-  }
-}
-```
-
-**Claude Code (CLI):**
+**MCP Inspector:**
 ```bash
-claude mcp add {{ project_name }} --transport http https://your-mcp-server.example.com/mcp
+MCP_BEARER_TOKEN=<token> npx @modelcontextprotocol/inspector --config ./mcp.json
 ```

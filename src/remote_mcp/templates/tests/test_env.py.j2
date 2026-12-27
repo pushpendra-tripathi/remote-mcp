@@ -1,0 +1,68 @@
+"""Tests for the single environment warehouse."""
+
+from __future__ import annotations
+
+import pytest
+
+from {{ project_slug }} import env as pkg_env
+
+
+@pytest.mark.parametrize("raw", ["1", "true", "TRUE", " yes ", "on"])
+def test_allow_writes_truthy_values(monkeypatch, raw):
+    monkeypatch.setenv(pkg_env.ALLOW_WRITES_ENV, raw)
+    assert pkg_env.allow_writes() is True
+
+
+@pytest.mark.parametrize("raw", ["0", "false", "no", "off", "typo", ""])
+def test_allow_writes_falsy_values(monkeypatch, raw):
+    monkeypatch.setenv(pkg_env.ALLOW_WRITES_ENV, raw)
+    assert pkg_env.allow_writes() is False
+
+
+def test_allowed_origins_empty_fails_closed(monkeypatch):
+    monkeypatch.delenv(pkg_env.ALLOWED_ORIGINS_ENV, raising=False)
+    assert pkg_env.allowed_origins() == []
+
+
+def test_validate_production_requires_auth_url_and_salt(monkeypatch):
+    monkeypatch.setenv(pkg_env.ENV_NAME_ENV, "production")
+    monkeypatch.setenv(pkg_env.AUTH_MODE_ENV, "introspect")
+    for var in (
+        pkg_env.MCP_PUBLIC_URL_ENV,
+        pkg_env.AUTH_ISSUER_URL_ENV,
+        pkg_env.TELEMETRY_HASH_SALT_ENV,
+        pkg_env.AUTH_INTROSPECTION_URL_ENV,
+        pkg_env.AUTH_INTROSPECTION_CLIENT_ID_ENV,
+        pkg_env.AUTH_INTROSPECTION_CLIENT_SECRET_ENV,
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    with pytest.raises(pkg_env.EnvValidationError) as exc_info:
+        pkg_env.validate()
+    msg = str(exc_info.value)
+    assert pkg_env.MCP_PUBLIC_URL_ENV in msg
+    assert pkg_env.AUTH_ISSUER_URL_ENV in msg
+    assert pkg_env.TELEMETRY_HASH_SALT_ENV in msg
+    assert pkg_env.AUTH_INTROSPECTION_URL_ENV in msg
+
+
+def test_validate_production_passthrough_requires_api_and_scopes(monkeypatch):
+    monkeypatch.setenv(pkg_env.ENV_NAME_ENV, "production")
+    monkeypatch.setenv(pkg_env.AUTH_MODE_ENV, "passthrough")
+    monkeypatch.setenv(pkg_env.MCP_PUBLIC_URL_ENV, "https://mcp.example.com/mcp")
+    monkeypatch.setenv(pkg_env.AUTH_ISSUER_URL_ENV, "https://auth.example.com")
+    monkeypatch.setenv(pkg_env.TELEMETRY_HASH_SALT_ENV, "salt")
+    monkeypatch.delenv(pkg_env.API_BASE_URL_ENV, raising=False)
+    monkeypatch.delenv(pkg_env.AUTH_PASSTHROUGH_SCOPES_ENV, raising=False)
+
+    with pytest.raises(pkg_env.EnvValidationError) as exc_info:
+        pkg_env.validate()
+    msg = str(exc_info.value)
+    assert pkg_env.API_BASE_URL_ENV in msg
+    assert pkg_env.AUTH_PASSTHROUGH_SCOPES_ENV in msg
+
+
+def test_validate_rejects_unknown_auth_mode(monkeypatch):
+    monkeypatch.setenv(pkg_env.AUTH_MODE_ENV, "bogus")
+    with pytest.raises(pkg_env.EnvValidationError, match="AUTH_MODE"):
+        pkg_env.validate()

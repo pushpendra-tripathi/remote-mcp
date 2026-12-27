@@ -1,0 +1,64 @@
+"""Tests for idempotency-safe retry policy and error sanitization."""
+
+from __future__ import annotations
+
+import httpx
+import pytest
+import respx
+
+from {{ project_slug }}.errors import BackendError, ForbiddenError
+from {{ project_slug }}.lib.http_client import api_delete, api_get, api_post
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_api_get_retries_on_503_then_succeeds():
+    route = respx.get("https://api.example.com/items").mock(
+        side_effect=[
+            httpx.Response(503, text="temporarily down"),
+            httpx.Response(200, json={"ok": True}),
+        ]
+    )
+    async with httpx.AsyncClient(base_url="https://api.example.com") as client:
+        data = await api_get(client, "/items", "Bearer tok")
+    assert data == {"ok": True}
+    assert route.call_count == 2
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_api_post_does_not_retry_on_503():
+    route = respx.post("https://api.example.com/items").mock(
+        return_value=httpx.Response(503, text="secret internal stack trace")
+    )
+    async with httpx.AsyncClient(base_url="https://api.example.com") as client:
+        with pytest.raises(BackendError) as exc_info:
+            await api_post(client, "/items", "Bearer tok", json_body={"a": 1})
+    assert route.call_count == 1
+    assert "secret internal" not in exc_info.value.public_message
+    assert "secret internal" in (exc_info.value.internal_detail or "")
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_api_delete_does_not_retry_on_read_timeout():
+    route = respx.delete("https://api.example.com/items/1").mock(
+        side_effect=httpx.ReadTimeout("timed out")
+    )
+    async with httpx.AsyncClient(base_url="https://api.example.com") as client:
+        with pytest.raises(BackendError):
+            await api_delete(client, "/items/1", "Bearer tok")
+    assert route.call_count == 1
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_forbidden_does_not_leak_upstream_body():
+    respx.get("https://api.example.com/secret").mock(
+        return_value=httpx.Response(403, text="internal-policy-id-999")
+    )
+    async with httpx.AsyncClient(base_url="https://api.example.com") as client:
+        with pytest.raises(ForbiddenError) as exc_info:
+            await api_get(client, "/secret", "Bearer tok")
+    assert "internal-policy-id-999" not in exc_info.value.public_message
+    assert "internal-policy-id-999" in (exc_info.value.internal_detail or "")

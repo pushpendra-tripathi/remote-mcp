@@ -1,205 +1,150 @@
+from __future__ import annotations
+
+import json
+
 import pytest
 
-from remote_mcp.scaffold import scaffold_project
-
-CONTEXT = {
-    "project_name": "my-project",
-    "project_slug": "my_project",
-    "service_name": "My Project",
-    "class_prefix": "MyProject",
-    "auth_mode": "passthrough",
-    "github_owner": "YOUR-GITHUB-USERNAME",
-    "legacy_sse": False,
-}
+from remote_mcp.scaffold import build_context, scaffold_project, scaffold_vertical
 
 
 def _read(path):
-    """Read a generated file as UTF-8 regardless of platform locale."""
     return path.read_text(encoding="utf-8")
 
 
-def test_scaffold_produces_complete_file_tree(tmp_path):
+def test_scaffold_produces_v2_layout(tmp_path):
+    ctx = build_context("my-project", "My Project")
     target = tmp_path / "my-project"
-    scaffold_project(target, CONTEXT)
+    scaffold_project(target, ctx)
 
-    # Core server files
-    assert (target / "src" / "server.py").exists()
-    assert (target / "src" / "app.py").exists()
+    # Package tree
+    pkg = target / "src" / "my_project"
+    assert (pkg / "__init__.py").is_file()
+    assert (pkg / "env.py").is_file()
+    assert (pkg / "errors.py").is_file()
+    assert (pkg / "surface.jsonl").is_file()
+    assert not (pkg / "env").exists()
 
-    # Views
-    assert (target / "src" / "views" / "__init__.py").exists()
-    assert (target / "src" / "views" / "health.py").exists()
-    assert (target / "src" / "views" / "oauth.py").exists()
-    assert (target / "src" / "views" / "root.py").exists()
+    # Shared lib
+    for mod in (
+        "auth.py",
+        "http_client.py",
+        "schema.py",
+        "surface.py",
+        "telemetry.py",
+        "tool_guard.py",
+    ):
+        assert (pkg / "lib" / mod).is_file()
 
-    # Middleware
-    assert (target / "src" / "middleware" / "__init__.py").exists()
-    assert (target / "src" / "middleware" / "auth.py").exists()
-    assert (target / "src" / "middleware" / "telemetry.py").exists()
+    # Packaged template inside src/<pkg>/templates (works in wheel installs)
+    assert (pkg / "templates" / "index.html").is_file()
 
-    # Core
-    assert (target / "src" / "core" / "errors.py").exists()
-    assert (target / "src" / "core" / "telemetry.py").exists()
-    assert (target / "src" / "config" / "settings.py").exists()
+    # Vertical
+    for mod in ("__init__.py", "lib.py", "api.py", "mcp.py"):
+        assert (pkg / "example" / mod).is_file()
 
-    # Project root
-    assert (target / "pyproject.toml").exists()
-    assert (target / "asgi.py").exists()
-    assert (target / "tests" / "conftest.py").exists()
+    # Server shell
+    for mod in ("app.py", "lifespan.py", "middleware.py", "views.py"):
+        assert (pkg / "server" / mod).is_file()
 
-    # No .j2 files should appear in output tree
-    j2_files = list(target.rglob("*.j2"))
-    assert j2_files == [], f"Unexpected .j2 files in output: {j2_files}"
+    # Scripts, dotfiles, root files
+    assert (target / "scripts" / "check_env.py").is_file()
+    assert (target / "scripts" / "check_surface.py").is_file()
+    assert (target / ".gitignore").is_file()
+    assert (target / ".dockerignore").is_file()
+    assert (target / "asgi.py").is_file()
+    assert (target / "mcp.json").is_file()
+
+    # No unrendered .j2 or __pkg__ artifacts remain
+    assert list(target.rglob("*.j2")) == []
+    assert list(target.rglob("__pkg__")) == []
 
 
-def test_scaffold_key_content_substitutions(tmp_path):
+def test_scaffold_substitutions_and_no_sse_legacy(tmp_path):
+    ctx = build_context(
+        "my-project", "My Project", auth_mode="jwt", oauth_preset="auth0", otel=True
+    )
     target = tmp_path / "my-project"
-    scaffold_project(target, CONTEXT)
+    scaffold_project(target, ctx)
 
-    errors_content = _read(target / "src" / "core" / "errors.py")
-    assert "MyProjectError" in errors_content
-    assert "MY_PROJECT_ERROR" in errors_content
-    assert "EnineSites" not in errors_content
-    assert "{{ class_prefix }}" not in errors_content
+    pyproject = _read(target / "pyproject.toml")
+    assert 'name = "my-project"' in pyproject
+    assert "fastmcp>=4.0,<5" in pyproject
+    assert "pyjwt[crypto]" in pyproject
+    assert "opentelemetry-api" in pyproject
+    assert "[tool.importlinter]" in pyproject
 
-    telemetry_content = _read(target / "src" / "core" / "telemetry.py")
-    assert "my_project_telemetry" in telemetry_content
-    assert "{{ project_slug }}" not in telemetry_content
+    env_example = _read(target / "env.example")
+    assert "AUTH_MODE=jwt" in env_example
+    assert "auth0.com" in env_example
+    assert "/sse" not in env_example
 
-    server_content = _read(target / "src" / "server.py")
-    assert "My Project" in server_content
-    assert "{{ service_name }}" not in server_content
+    mcp_json = json.loads(_read(target / "mcp.json"))
+    assert mcp_json["mcpServers"]["my-project"]["type"] == "http"
+    assert mcp_json["mcpServers"]["my-project"]["url"].endswith("/mcp")
 
-    app_content = _read(target / "src" / "app.py")
-    assert "My Project" in app_content
-    assert "src.app:app" in app_content
-    assert "{{ service_name }}" not in app_content
+    app_py = _read(target / "src" / "my_project" / "server" / "app.py")
+    assert 'MCP_PATH = "/mcp"' in app_py
+    assert "stateless_http=True" in app_py
+    assert "/sse" not in app_py
 
-    auth_content = _read(target / "src" / "middleware" / "auth.py")
-    assert "My Project" in auth_content
-    assert "_UNPROTECTED_EXACT" in auth_content
-    assert "{{ service_name }}" not in auth_content
-
-    health_content = _read(target / "src" / "views" / "health.py")
-    assert "My Project" in health_content
-    assert "{{ service_name }}" not in health_content
-
-    assert "src.app import app" in _read(target / "asgi.py")
-    assert "src.app import app" in _read(target / "tests" / "conftest.py")
-
-    pyproject_content = _read(target / "pyproject.toml")
-    assert 'name = "my-project"' in pyproject_content
-
-    settings_content = _read(target / "src" / "config" / "settings.py")
-    assert "user_agent" in settings_content
-
-    env_example_content = _read(target / "env.example")
-    assert "my_project-mcp/1.0" in env_example_content
+    errors_py = _read(target / "src" / "my_project" / "errors.py")
+    assert "class MyProjectError" in errors_py
+    assert "MY_PROJECT_ERROR" in errors_py
 
 
-def test_scaffold_custom_service_name_class_prefix(tmp_path):
-    context = {
-        "project_name": "my-awesome-tool",
-        "project_slug": "my_awesome_tool",
-        "service_name": "My Awesome Tool",
-        "class_prefix": "MyAwesomeTool",
-        "auth_mode": "passthrough",
-        "github_owner": "YOUR-GITHUB-USERNAME",
-        "legacy_sse": False,
-    }
-    target = tmp_path / "my-awesome-tool"
-    scaffold_project(target, context)
+def test_scaffold_vertical_registers_surface_and_importlinter(tmp_path):
+    ctx = build_context("demo-app", "Demo App")
+    target = tmp_path / "demo-app"
+    scaffold_project(target, ctx)
 
-    errors_content = _read(target / "src" / "core" / "errors.py")
-    assert "MyAwesomeTool" in errors_content
+    vertical_dir = scaffold_vertical(target, "search", kind="read")
+    assert vertical_dir == target / "src" / "demo_app" / "search"
 
+    surface_lines = [
+        json.loads(line)
+        for line in _read(target / "src" / "demo_app" / "surface.jsonl").splitlines()
+        if line.strip()
+    ]
+    names = {row["mcp"] for row in surface_lines}
+    assert names == {"echo", "search"}
 
-def test_scaffold_server_json(tmp_path):
-    import json
+    pyproject = _read(target / "pyproject.toml")
+    assert '"demo_app.search"' in pyproject
+    # Verify vertical registered in BOTH containers and forbidden_modules contracts.
+    assert pyproject.count('"demo_app.search"') == 2
 
-    target = tmp_path / "my-project"
-    scaffold_project(target, CONTEXT)
-    data = json.loads(_read(target / "server.json"))
-    assert data["name"] == "io.github.YOUR-GITHUB-USERNAME/my-project"
-    assert data["remotes"][0]["type"] == "streamable-http"
-    assert data["remotes"][0]["url"].endswith("/mcp")
-    assert "$schema" in data
+    # Ensure unrendered <vertical> placeholder is gone.
+    init_py = _read(vertical_dir / "__init__.py")
+    assert "search vertical" in init_py
+    assert "<vertical>" not in init_py
 
+    # Verify render.yaml reflects auth_mode for jwt and passthrough scaffolds.
+    jwt_dir = tmp_path / "jwt-app"
+    scaffold_project(jwt_dir, build_context("jwt-app", "JWT App", auth_mode="jwt"))
+    render_jwt = _read(jwt_dir / "render.yaml")
+    assert "AUTH_JWKS_URL" in render_jwt
+    assert "AUTH_INTROSPECTION_URL" not in render_jwt
 
-def test_scaffold_renames_github_dir(tmp_path):
-    target = tmp_path / "my-project"
-    scaffold_project(target, CONTEXT)
-    # Workflow template ships as templates/github/... and must land as .github/...
-    assert (target / ".github" / "workflows" / "publish-mcp.yml").exists()
-    assert not (target / "github").exists()
+    pt_dir = tmp_path / "pt-app"
+    scaffold_project(pt_dir, build_context("pt-app", "PT App", auth_mode="passthrough"))
+    render_pt = _read(pt_dir / "render.yaml")
+    assert "AUTH_PASSTHROUGH_SCOPES" in render_pt
+    assert "AUTH_INTROSPECTION_URL" not in render_pt
 
 
 def test_scaffold_non_empty_dir_raises(tmp_path):
     existing = tmp_path / "existing"
     existing.mkdir()
-    (existing / "untouchable.txt").write_text("dont delete me", encoding="utf-8")
+    (existing / "untouchable.txt").write_text("keep", encoding="utf-8")
 
     with pytest.raises(FileExistsError):
-        scaffold_project(existing, CONTEXT)
+        scaffold_project(existing, build_context("my-project", "My Project"))
 
-    # Pre-existing file must remain untouched
-    assert (existing / "untouchable.txt").read_text(encoding="utf-8") == "dont delete me"
+    assert _read(existing / "untouchable.txt") == "keep"
 
 
 def test_scaffold_empty_dir_succeeds(tmp_path):
-    """Allow scaffolding into an existing empty directory (e.g. --into .)."""
     target = tmp_path / "empty"
     target.mkdir()
-    scaffold_project(target, CONTEXT)
-    assert (target / "src" / "server.py").exists()
-
-
-def test_default_scaffold_has_no_sse(tmp_path):
-    """Spec success criterion: zero /sse occurrences in default scaffold output."""
-    target = tmp_path / "my-project"
-    scaffold_project(target, CONTEXT)
-    offenders = []
-    for f in target.rglob("*"):
-        if (
-            f.is_file()
-            and f.suffix in {".py", ".md", ".json", ".toml", ".yml", ".html", ".example"}
-            and "/sse" in _read(f)
-        ):
-            offenders.append(f)
-    assert offenders == [], f"/sse found in: {offenders}"
-
-
-def test_legacy_sse_scaffold_mounts_both(tmp_path):
-    ctx = dict(CONTEXT, legacy_sse=True)
-    target = tmp_path / "legacy"
-    scaffold_project(target, ctx)
-    app_content = _read(target / "src" / "app.py")
-    assert '"/mcp"' in app_content
-    assert '"/sse"' in app_content
-    import json
-
-    mcp_json = json.loads(_read(target / "mcp.json"))
-    assert mcp_json["transport"] == "streamable-http"
-    assert mcp_json["url"].endswith("/mcp")
-
-
-def test_example_tool_mounted(tmp_path):
-    target = tmp_path / "my-project"
-    scaffold_project(target, CONTEXT)
-    server_content = _read(target / "src" / "server.py")
-    assert "from src.tools.example import example_router" in server_content
-    assert "mcp.mount(example_router)" in server_content
-    assert not any(
-        line.strip().startswith("#") and "mcp.mount(example_router)" in line
-        for line in server_content.splitlines()
-    )
-
-
-def test_scaffold_auth_mode_rendered(tmp_path):
-    ctx = dict(CONTEXT, auth_mode="none")
-    target = tmp_path / "none-mode"
-    scaffold_project(target, ctx)
-    assert 'auth_mode: str = "none"' in _read(target / "src" / "config" / "settings.py")
-    assert "AUTH_MODE=none" in _read(target / "env.example")
-    assert "verify_jwt" in _read(target / "src" / "core" / "auth.py")
-    assert "pyjwt" in _read(target / "pyproject.toml").lower()
+    scaffold_project(target, build_context("my-project", "My Project"))
+    assert (target / "src" / "my_project" / "surface.jsonl").is_file()

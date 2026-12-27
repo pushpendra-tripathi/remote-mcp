@@ -1,0 +1,15 @@
+"""Shared pytest fixtures."""
+
+from __future__ import annotations
+
+import pytest
+from starlette.testclient import TestClient
+
+
+@pytest.fixture(scope="session")
+def test_client():
+    """Shared TestClient running the full combined Starlette + FastMCP lifespan."""
+    from {{ project_slug }}.server.app import app
+
+    with TestClient(app) as client:
+        yield client
