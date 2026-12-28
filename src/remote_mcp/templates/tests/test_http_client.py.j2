@@ -53,6 +53,18 @@ async def test_api_delete_does_not_retry_on_read_timeout():
 
 @pytest.mark.asyncio
 @respx.mock
+async def test_api_delete_forwards_query_params():
+    route = respx.delete("https://api.example.com/items/1", params={"force": "true"}).mock(
+        return_value=httpx.Response(204)
+    )
+    async with httpx.AsyncClient(base_url="https://api.example.com") as client:
+        data = await api_delete(client, "/items/1", "Bearer tok", params={"force": "true"})
+    assert data == {"object": "deletion", "deleted": True}
+    assert route.call_count == 1
+
+
+@pytest.mark.asyncio
+@respx.mock
 async def test_forbidden_does_not_leak_upstream_body():
     respx.get("https://api.example.com/secret").mock(
         return_value=httpx.Response(403, text="internal-policy-id-999")

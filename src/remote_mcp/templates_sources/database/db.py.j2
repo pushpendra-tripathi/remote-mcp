@@ -42,6 +42,19 @@ async def _execute_write(sql: str, params: tuple) -> int:
         cursor = await conn.execute(sql, params)
         await conn.commit()
         return max(0, int(cursor.rowcount or 0))
+
+
+async def _execute_write_batch(statements: list[tuple[str, tuple]]) -> int:
+    import aiosqlite
+
+    path = _database_url().replace("sqlite:///", "", 1)
+    async with aiosqlite.connect(path) as conn:
+        affected = 0
+        for sql, params in statements:
+            cursor = await conn.execute(sql, params)
+            affected = max(affected, max(0, int(cursor.rowcount or 0)))
+        await conn.commit()
+        return affected
 {% elif dialect == "postgresql" %}
 
 async def _execute_query(sql: str, params: tuple, max_rows: int) -> tuple[list[str], list[tuple]]:
@@ -64,6 +77,23 @@ async def _execute_write(sql: str, params: tuple) -> int:
         status = await conn.execute(sql, *params)
         parts = status.split()
         return int(parts[-1]) if parts and parts[-1].isdigit() else 0
+    finally:
+        await conn.close()
+
+
+async def _execute_write_batch(statements: list[tuple[str, tuple]]) -> int:
+    import asyncpg
+
+    conn = await asyncpg.connect(_database_url())
+    try:
+        affected = 0
+        async with conn.transaction():
+            for sql, params in statements:
+                status = await conn.execute(sql, *params)
+                parts = status.split()
+                count = int(parts[-1]) if parts and parts[-1].isdigit() else 0
+                affected = max(affected, count)
+        return affected
     finally:
         await conn.close()
 {% elif dialect == "mysql" %}
@@ -105,6 +135,28 @@ async def _execute_write(sql: str, params: tuple) -> int:
             return max(0, int(affected or 0))
     finally:
         conn.close()
+
+
+async def _execute_write_batch(statements: list[tuple[str, tuple]]) -> int:
+    import urllib.parse
+
+    import aiomysql
+
+    u = urllib.parse.urlparse(_database_url())
+    conn = await aiomysql.connect(
+        host=u.hostname, port=u.port or 3306, user=u.username,
+        password=u.password or "", db=u.path.lstrip("/"),
+    )
+    try:
+        affected = 0
+        async with conn.cursor() as cursor:
+            for sql, params in statements:
+                count = await cursor.execute(sql, params)
+                affected = max(affected, max(0, int(count or 0)))
+        await conn.commit()
+        return affected
+    finally:
+        conn.close()
 {% endif %}
 
 async def run_query(sql: str, params: tuple = (), *, max_rows: int | None = None) -> list[dict[str, Any]]:
@@ -119,3 +171,11 @@ async def run_write(sql: str, params: tuple = ()) -> int:
     """Timeout-wrapped write. Returns affected row count."""
     timeout_s = pkg_env.db_statement_timeout_ms() / 1000.0
     return await asyncio.wait_for(_execute_write(sql, params), timeout=timeout_s)
+
+
+async def run_write_batch(statements: list[tuple[str, tuple]]) -> int:
+    """Timeout-wrapped atomic batch write. Returns max affected row count."""
+    if not statements:
+        return 0
+    timeout_s = pkg_env.db_statement_timeout_ms() / 1000.0
+    return await asyncio.wait_for(_execute_write_batch(statements), timeout=timeout_s)

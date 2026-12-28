@@ -88,7 +88,9 @@ def _validate_vertical_name(name: str) -> str:
 
 
 def _default_service_name(project_name: str) -> str:
-    return " ".join(word.capitalize() for word in project_name.split("-"))
+    return " ".join(
+        "MCP" if word == "mcp" else word.capitalize() for word in project_name.split("-")
+    )
 
 
 def _require_project_slug(project_dir: Path) -> str:
@@ -545,6 +547,11 @@ def add_database_cmd(
 @app.command()
 def doctor(
     project_dir: Path = typer.Option(Path("."), "--project-dir", "-p"),
+    url: str | None = typer.Option(
+        None,
+        "--url",
+        help="Probe a live remote MCP server (RFC 9728, fail-closed 401, /health, CORS). Works without a local project.",
+    ),
     refresh: bool = typer.Option(
         False, "--refresh", help="Re-fetch spec / re-introspect DB to check source drift."
     ),
@@ -553,11 +560,39 @@ def doctor(
         False, "--strict", help="Treat skipped checks (e.g. missing lint-imports) as failures."
     ),
 ) -> None:
-    """Run project invariant checks and sources.lock.json drift checks.
+    """Run project invariant checks, drift checks, or a live --url compliance probe.
 
     Exit: 0 clean, 1 defect or drift, 2 error.
     """
     from remote_mcp.sources.doctor import run_doctor
+    from remote_mcp.sources.probe import probe_remote_server
+
+    if url is not None:
+        try:
+            probe_checks = probe_remote_server(url)
+        except ValueError as exc:
+            console.print(f"[red]Error: {exc}[/red]")
+            raise typer.Exit(2) from exc
+        probe_failed = any(c.status == "FAIL" for c in probe_checks)
+        if as_json:
+            typer.echo(
+                json.dumps(
+                    {
+                        "url": url,
+                        "checks": [
+                            {"name": c.name, "status": c.status, "detail": c.detail}
+                            for c in probe_checks
+                        ],
+                        "ok": not probe_failed,
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            for c in probe_checks:
+                color = "green" if c.status == "PASS" else "red"
+                console.print(f"[{color}]{c.status}[/{color}] {c.name}: {c.detail}")
+        raise typer.Exit(1 if probe_failed else 0)
 
     try:
         detect_project_slug(project_dir)

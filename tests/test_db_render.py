@@ -67,7 +67,7 @@ def test_write_optin_generates_named_tools_and_write_scope():
     funcs = {n.name for n in ast.walk(ast.parse(api_mod)) if isinstance(n, ast.AsyncFunctionDef)}
     assert {"insert_orders", "update_orders_by_id"} <= funcs
     assert "async def insert_orders(customer: str" in api_mod
-    assert '"rows": total' in api_mod
+    assert '"rows": rows' in api_mod
     by_name = {r["mcp"]: r for r in rows}
     assert by_name["insert_orders"]["kind"] == "write"
     assert by_name["insert_orders"]["scope"] == "acme:db:write"
@@ -78,18 +78,22 @@ def test_postgres_placeholders_and_rowcount():
     files, _ = render(dialect="postgresql")
     assert "$1" in files["src/acme/db/api.py"]
     assert "conn.execute(" in files["src/acme/db/lib.py"]
+    assert "conn.transaction()" in files["src/acme/db/lib.py"]
 
 
 def test_db_module_uses_env_warehouse_and_real_rowcount():
-    files, _ = render()
+    files, _ = render(writes={"orders": {"insert", "update"}})
     db_lib = files["src/acme/db/lib.py"]
+    db_api = files["src/acme/db/api.py"]
     ast.parse(db_lib)
+    ast.parse(db_api)
     ast.parse(files["tests/tools/test_db_tools.py"])
     assert "os.environ" not in db_lib
     assert "pkg_env.database_url()" in db_lib
     assert "pkg_env.db_max_rows()" in db_lib
     assert "pkg_env.db_statement_timeout_ms()" in db_lib
     assert "cursor.rowcount" in db_lib
+    assert "run_write_batch(" in db_api
 
 
 def _render_one(table, writes=None, dialect="sqlite"):

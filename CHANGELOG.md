@@ -4,7 +4,7 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.0.0] — 2026-12-27
+## [2.0.0] — 2026-12-28
 
 Clean-break redesign on top of v1.0.0 aligning `remote-mcp` with late-2026 MCP standards (`2026-07-28`, FastMCP 4) and explicit engineering principles: fail-closed defaults, single source of truth, acyclic layered architecture, parse at the boundary, rigor proportional to reversal cost, single environment warehouse, disposable code tree, and deterministic enforcement.
 
@@ -20,7 +20,9 @@ Clean-break redesign on top of v1.0.0 aligning `remote-mcp` with late-2026 MCP s
 - Removed rotating log files inside `/app/logs`; app logs and JSON telemetry emit to `stdout`.
 
 ### Added
-- Unified `remote-mcp doctor [--refresh] [--json] [--strict]`: runs project invariant checks (`check_env.py`, `check_surface.py`, `lint-imports`) and `sources.lock.json` drift checks when present.
+- `remote-mcp doctor --url <URL>`: stdlib-only live remote MCP compliance probe checking `/health`, RFC 9728 Protected Resource Metadata, fail-closed unauthenticated `401` + `WWW-Authenticate`, and CORS origin denial (works against any remote MCP server without a local project).
+- Unified `remote-mcp doctor [--url] [--refresh] [--json] [--strict]`: runs project invariant checks (`check_env.py`, `check_surface.py`, `lint-imports`) and `sources.lock.json` drift checks when present.
+- `api.py` cut vertices emitted by both OpenAPI and database generators (OpenAPI delegates all HTTP calls to `lib.http_client` for retry safety, `429` mapping, and `DELETE` JSON bodies; database exposes allowlisted operations returning Stripe-form dicts with exact `has_more` via `limit + 1` fetch).
 - `--oauth generic|auth0|clerk|cognito|dot` and `--otel` flags on `remote-mcp new` (retaining `--github-owner`, `server.json`, and `.github/workflows/publish-mcp.yml`).
 - Mode-aware `render.yaml` env vars tailored to `--auth-mode`.
 - `src/<pkg>/lib/surface.py`: cached stdlib-only `surface.jsonl` loader and O(1) lookup index.
@@ -44,6 +46,11 @@ Clean-break redesign on top of v1.0.0 aligning `remote-mcp` with late-2026 MCP s
 - `hash_token()` never falls back to unsalted SHA-256.
 - `/health` reads version from package metadata and avoids duplicating `"MCP"` when `service_name` already ends with `MCP`.
 - `check_env.py` detects `from os import ...`, aliased `os`, `environb`, and `import dotenv`.
+- `api_post`, `api_put`, `api_patch`, and `api_delete` now accept and forward `params=query` for OpenAPI operations with query parameters on non-GET methods.
+- Database writes return real affected row counts (`cursor.rowcount` / status tag / `affected`); `update_<table>_by_<pk>` executes multi-column updates atomically via `run_write_batch` and reports the affected row count (`1`, not `num_columns`).
+- `JWTVerifier` extracts scopes from either `scope` (space-separated string) or `scp` (list or string) for compatibility with Auth0, Entra/Azure, Okta, and Keycloak tokens.
+- `add openapi` and `add database` prune stale `surface.jsonl` rows on regeneration and skip rewriting `sources.lock.json` when unchanged.
+- `env.validate()` validates `DB_MAX_ROWS` and `DB_STATEMENT_TIMEOUT_MS`; `_TokenCache.set()` purges expired entries before FIFO eviction; `check_surface.py` caches AST tool scans; `telemetry.py` tracks redirected `sys.stdout`.
 - Fixed RFC 9207 misattribution (JWT `iss` validation is RFC 7519).
 
 ## [1.0.0] — 2026-06

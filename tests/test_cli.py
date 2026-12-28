@@ -3,9 +3,19 @@ from __future__ import annotations
 import pytest
 from typer.testing import CliRunner
 
-from remote_mcp.cli import _validate_project_name, _validate_vertical_name, app
+from remote_mcp.cli import (
+    _default_service_name,
+    _validate_project_name,
+    _validate_vertical_name,
+    app,
+)
 
 runner = CliRunner()
+
+
+def test_default_service_name_uppercases_mcp():
+    assert _default_service_name("demo-mcp") == "Demo MCP"
+    assert _default_service_name("acme-orders") == "Acme Orders"
 
 
 def test_version_flag():

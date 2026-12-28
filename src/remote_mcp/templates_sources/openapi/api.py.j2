@@ -42,13 +42,13 @@ async def {{ op.func_name }}(client: httpx.AsyncClient, auth_header: str{% for p
 {%- if op.method == "get" %}
     return await api_get(client, f"{{ op.path_fstring }}", auth_header{% if query_params %}, params=query{% endif %})
 {%- elif op.method == "post" %}
-    return await api_post(client, f"{{ op.path_fstring }}", auth_header, json_body={% if body_params %}body{% else %}{}{% endif %})
+    return await api_post(client, f"{{ op.path_fstring }}", auth_header, json_body={% if body_params %}body{% else %}{}{% endif %}{% if query_params %}, params=query{% endif %})
 {%- elif op.method == "put" %}
-    return await api_put(client, f"{{ op.path_fstring }}", auth_header, json_body={% if body_params %}body{% else %}{}{% endif %})
+    return await api_put(client, f"{{ op.path_fstring }}", auth_header, json_body={% if body_params %}body{% else %}{}{% endif %}{% if query_params %}, params=query{% endif %})
 {%- elif op.method == "patch" %}
-    return await api_patch(client, f"{{ op.path_fstring }}", auth_header, json_body={% if body_params %}body{% else %}{}{% endif %})
+    return await api_patch(client, f"{{ op.path_fstring }}", auth_header, json_body={% if body_params %}body{% else %}{}{% endif %}{% if query_params %}, params=query{% endif %})
 {%- elif op.method == "delete" %}
-    return await api_delete(client, f"{{ op.path_fstring }}", auth_header{% if body_params %}, json_body=body{% endif %})
+    return await api_delete(client, f"{{ op.path_fstring }}", auth_header{% if body_params %}, json_body=body{% endif %}{% if query_params %}, params=query{% endif %})
 {%- else %}
     return await api_get(client, f"{{ op.path_fstring }}", auth_header{% if query_params %}, params=query{% endif %})
 {%- endif %}

@@ -110,6 +110,39 @@ async def test_jwt_unreachable_jwks_returns_503(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_jwt_extracts_scp_list_claim(monkeypatch):
+    jwt = pytest.importorskip("jwt")
+    monkeypatch.setenv(pkg_env.AUTH_JWKS_URL_ENV, "https://auth.example.com/.well-known/jwks.json")
+    monkeypatch.setenv(pkg_env.AUTH_ISSUER_URL_ENV, "https://auth.example.com")
+    monkeypatch.setenv(pkg_env.MCP_PUBLIC_URL_ENV, "https://mcp.example.com/mcp")
+
+    class _Key:
+        key = "dummy"
+
+    class _FakeClient:
+        def get_signing_key_from_jwt(self, token):
+            return _Key()
+
+    from {{ project_slug }}.lib import auth as auth_mod
+
+    auth_mod._jwk_clients["https://auth.example.com/.well-known/jwks.json"] = _FakeClient()
+    monkeypatch.setattr(
+        jwt,
+        "decode",
+        lambda *a, **kw: {
+            "sub": "u1",
+            "exp": time.time() + 60,
+            "iss": "https://auth.example.com",
+            "aud": "https://mcp.example.com/mcp",
+            "scp": ["{{ project_slug }}:example:read", "openid"],
+        },
+    )
+    async with httpx.AsyncClient() as client:
+        claims = await JWTVerifier().verify("fake.jwt.token", client)
+    assert claims.scopes == frozenset({"{{ project_slug }}:example:read", "openid"})
+
+
+@pytest.mark.asyncio
 @respx.mock
 async def test_introspect_inactive_token_returns_401(monkeypatch):
     url = "https://auth.example.com/oauth/introspect"

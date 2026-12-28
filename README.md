@@ -1,6 +1,6 @@
 # remote-mcp
 
-One command to a production-ready remote MCP server — **stateless Streamable HTTP** (`/mcp`, spec `2026-07-28`), **OAuth 2.1 Resource Server** (RFC 9728 + RFC 7662 / JWKS + RFC 8707 + RFC 7519), **OpenAPI & database tool generators**, **typed boundary contracts**, and **mechanically enforced layered architecture**.
+One command to a production-ready remote MCP server — **stateless Streamable HTTP** (`/mcp`, spec `2026-07-28`), **OAuth 2.1 Resource Server** (RFC 9728 + RFC 7662 / JWKS + RFC 8707 + RFC 7519), **OpenAPI & database tool generators**, **live compliance probe (`doctor --url`)**, and **zero runtime lock-in**.
 
 [![PyPI](https://img.shields.io/pypi/v/remote-mcp)](https://pypi.org/project/remote-mcp/)
 [![Python](https://img.shields.io/pypi/pyversions/remote-mcp)](https://pypi.org/project/remote-mcp/)
@@ -10,6 +10,24 @@ One command to a production-ready remote MCP server — **stateless Streamable H
 ---
 
 Generated projects have **zero runtime dependency on `remote-mcp`** (only standard Python/MCP packages). Every line is yours to read, audit, and own.
+
+## Why not just a 20-line FastMCP app?
+
+FastMCP makes *hello world* trivial. The painful bugs show up when you deploy a remote MCP server for real users:
+
+| Production failure mode | Naive FastMCP snippet | `remote-mcp` v2.0 |
+|-------------------------|----------------------|-------------------|
+| Unauthenticated `/mcp` or silent `AUTH_MODE=none` | Easy to ship open | Fail-closed `401` + RFC 9728 `WWW-Authenticate` (`503` if verifier down) |
+| Token verification bugs across IdPs | Hand-rolled JWT or blind passthrough | RFC 7662 `introspect` default (SHA-256 hashed TTL-clamped cache), `jwt` (off-loop JWKS, `iss`/`aud`, `scope` & `scp`), opt-in `passthrough` |
+| Duplicate side effects on `POST`/`DELETE` timeout | Blanket retry logic | Only `GET`/`PUT` retry; `POST`/`PATCH`/`DELETE`/`UPLOAD` never retry unless `idempotent=True` |
+| Upstream secrets/stack traces leaked to LLM | `str(exc)` returned | Typed errors split `public_message` vs `internal_detail` (`ToolError`, `isError: true`) |
+| LLM triggers destructive writes | Live on day one | `ALLOW_WRITES=false` default + `ToolAnnotations` derived from `surface.jsonl` |
+| Code decays after tool #10 (or AI edits) | `os.getenv()` & imports sprawl | `check_env.py`, `check_surface.py`, and `import-linter` fail CI |
+| OpenAPI/DB tools bypass safety | Raw `run_sql` or dump-all wrapper | Allowlisted parameterized SQL (atomic batch updates, exact `has_more`), `sources.lock.json` drift checks |
+| Can't tell if a deployed server is spec-safe | Manual `curl` | `remote-mcp doctor --url https://mcp.example.com` (works on **any** remote MCP server) |
+
+**When to use `remote-mcp`:** greenfield standalone remote MCP servers, API/database MCP gateways, teams that want enforceable guardrails without framework lock-in.  
+**When *not* to use it:** if you already have a FastAPI/Django backend and only need to mount 1–2 tools inside it, mounting FastMCP directly is simpler.
 
 ## Install
 
@@ -44,7 +62,7 @@ uvicorn asgi:application --reload --port 8001 --lifespan on
 | `remote-mcp add vertical <name>` | Add a co-located vertical (`lib.py`, `api.py`, `mcp.py`), auto-registered in `surface.jsonl` and `[tool.importlinter]` |
 | `remote-mcp add openapi <SPEC>` | Generate MCP verticals from an OpenAPI 3.x spec (`[openapi]` extra) |
 | `remote-mcp add database <DSN>` | Generate read-only (and opt-in write) DB tools from a live schema (`[db]` extra) |
-| `remote-mcp doctor` | Run project invariant checks (`check_env.py`, `check_surface.py`, `lint-imports`) and `sources.lock.json` drift checks |
+| `remote-mcp doctor` | Run project invariant checks (`check_env.py`, `check_surface.py`, `lint-imports`), `sources.lock.json` drift checks, or a live `--url` compliance probe |
 | `remote-mcp --version` | Print version |
 
 ### `new` flags
@@ -86,8 +104,23 @@ Generated tools are auto-registered in `surface.jsonl` and `[tool.importlinter]`
 
 ### `doctor` flags
 
+Works both inside a generated project and standalone against **any** live remote MCP server:
+
+```bash
+# Probe any deployed server (stdlib-only — no local project required)
+remote-mcp doctor --url https://mcp.example.com
+```
+
+```text
+PASS health: HTTP 200 status=ok (0.1.0)
+PASS rfc9728_metadata: resource=https://mcp.example.com/mcp scopes=2
+PASS mcp_auth_fail_closed: HTTP 401 Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"
+PASS cors_origin_denied: HTTP 400, untrusted origin not allowed
+```
+
 | Flag | Purpose |
 |------|---------|
+| `--url URL` | Probe a live remote MCP server (`/health`, RFC 9728 metadata, fail-closed `401`, CORS) |
 | `--refresh` | Re-fetch OpenAPI spec / re-introspect DB to detect live source drift |
 | `--json` | Machine-readable output |
 | `--strict` | Treat skipped checks (e.g. missing `lint-imports`) as failures |

@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from {{ pkg_slug }} import env as pkg_env
-from {{ pkg_slug }}.db.lib import run_query, run_write
+from {{ pkg_slug }}.db.lib import run_query, run_write, run_write_batch
 from {{ pkg_slug }}.errors import ValidationError
 
 ORDER_BY_COLUMNS = {
@@ -65,9 +65,8 @@ async def update_{{ t.name }}_by_{{ t.pk.name }}({{ t.pk.name }}: {{ t.pk.py_typ
     if not updates:
         raise ValidationError("Provide at least one column to update.")
     sql = {{ t.update_sql_by_column }}
-    total = 0
-    for col, val in updates.items():
-        total += await run_write(sql[col], (val, {{ t.pk.name }}))
-    return {"object": "db_write_result", "updated": True, "rows": total}
+    statements = [(sql[col], (val, {{ t.pk.name }})) for col, val in updates.items()]
+    rows = await run_write_batch(statements)
+    return {"object": "db_write_result", "updated": True, "rows": rows}
 {% endif %}
 {% endfor %}

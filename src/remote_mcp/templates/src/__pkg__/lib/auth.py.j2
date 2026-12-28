@@ -231,8 +231,13 @@ class JWTVerifier:
             logger.error("JWT verification backend failure: %s", exc)
             raise TokenVerificationError(503, "Token verification service unavailable.") from exc
 
-        scope_str = payload.get("scope") or ""
-        scopes = frozenset(s for s in str(scope_str).split() if s)
+        scope_raw = payload.get("scope")
+        if scope_raw is None:
+            scope_raw = payload.get("scp")
+        if isinstance(scope_raw, (list, tuple, set)):
+            scopes = frozenset(str(s).strip() for s in scope_raw if str(s).strip())
+        else:
+            scopes = frozenset(s for s in str(scope_raw or "").split() if s)
         return TokenClaims(
             subject=str(payload["sub"]),
             scopes=scopes,

@@ -93,6 +93,7 @@ def test_delete_uses_api_delete_helper():
         [
             ParamModel(name="item_id", py_type="str", required=True, location="path"),
             ParamModel(name="reason", py_type="str", required=False, location="body"),
+            ParamModel(name="force", py_type="bool", required=False, location="query"),
         ],
         method="delete",
     )
@@ -103,6 +104,7 @@ def test_delete_uses_api_delete_helper():
     ast.parse(api_mod)
     assert "api_delete(" in api_mod
     assert "json_body=body" in api_mod
+    assert "params=query" in api_mod
     assert "client.delete(" not in api_mod
 
 
