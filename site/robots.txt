@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://pushpendra-tripathi.github.io/remote-mcp/sitemap.xml

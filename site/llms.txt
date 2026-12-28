@@ -1,0 +1,62 @@
+# remote-mcp
+
+> Python CLI to scaffold standalone production remote MCP servers (stateless Streamable HTTP `/mcp`, spec `2026-07-28`, FastMCP 4, fail-closed OAuth 2.1 Resource Server, OpenAPI 3.x and database tool generators, zero runtime dependency) and audit any live remote MCP server via `remote-mcp doctor --url`.
+
+## Quick Facts
+
+- License: MIT
+- Version: 2.0.0
+- Runtime requirement: Python >= 3.10
+- Generated server dependency: `fastmcp>=4.0,<5` (zero runtime dependency on `remote-mcp`)
+- Transport: Stateless Streamable HTTP (`/mcp`), multi-worker safe (`WORKERS=2+`)
+- Auth modes: `introspect` (default, RFC 7662 opaque tokens), `jwt` (JWKS + RFC 7519 `iss` + RFC 8707 `aud`, supports `scope` and `scp`), `passthrough` (explicit opt-in behind a strict 2xx probe)
+- OAuth presets: `generic`, `auth0`, `clerk`, `cognito`, `dot`
+- Deployment artifacts included: non-root read-only-FS `Dockerfile`, `docker-compose.yml`, `fly.toml`, `render.yaml`, `server.json`, `.github/workflows/publish-mcp.yml`
+
+## Install & Usage
+
+- Live compliance probe (zero install, works against any remote MCP server):
+  `uvx remote-mcp doctor --url https://mcp.example.com`
+- Install CLI:
+  `pipx install remote-mcp`
+  `pipx install 'remote-mcp[openapi]'`
+  `pipx install 'remote-mcp[db]'`
+- Scaffold a new server:
+  `remote-mcp new my-server --yes --auth-mode introspect --oauth dot`
+- Add a vertical slice:
+  `remote-mcp add vertical search --kind read --scope-tier read`
+- Generate tools from OpenAPI 3.x:
+  `remote-mcp add openapi ./openapi.yaml --tag orders --yes`
+- Generate tools from a live database (`sqlite:///`, `postgresql://`, `mysql://`):
+  `remote-mcp add database "postgresql://user:pass@host/db" --include "orders,invoices" --yes`
+- Verify project invariants and source drift:
+  `remote-mcp doctor --refresh --strict`
+
+## What `remote-mcp doctor --url` Checks
+
+1. `health`: `GET /health` returns HTTP 200 with JSON `status == "ok"`.
+2. `rfc9728_metadata`: `GET /.well-known/oauth-protected-resource` returns HTTP 200 with `resource`, non-empty `authorization_servers`, and `scopes_supported`.
+3. `mcp_auth_fail_closed`: Unauthenticated `POST /mcp` returns HTTP 401 with RFC 9728 `WWW-Authenticate: Bearer resource_metadata="..."`.
+4. `cors_origin_denied`: `OPTIONS /mcp` from an untrusted origin does not return `*` or reflect that origin in `Access-Control-Allow-Origin`.
+
+## When to Use / Skip
+
+- Use when building a greenfield standalone remote MCP server, wrapping an existing REST API (OpenAPI 3.x) or database safely behind OAuth 2.1, or wanting CI-enforced guardrails (`import-linter`, `scripts/check_env.py`, `scripts/check_surface.py`).
+- Skip when you already run a FastAPI or Django backend and only need to mount 1-2 tools inside it, or when you only need a local `stdio` MCP server.
+
+## Security Model
+
+- Write and job tools are disabled by default (`ALLOW_WRITES=false`).
+- API tools forward caller auth context; database tools execute with the server's `DATABASE_URL` credentials using allowlisted parameterized SQL (no generic `run_sql` tool).
+- Only idempotent HTTP methods (`GET`, `PUT`) retry transient failures; `POST`, `PATCH`, `DELETE`, and uploads never retry unless `idempotent=True`.
+- Logs and structured JSON telemetry emit to `stdout`; zero files written inside `/app`.
+
+## Links
+
+- [Website](https://pushpendra-tripathi.github.io/remote-mcp/)
+- [GitHub Repository](https://github.com/pushpendra-tripathi/remote-mcp)
+- [PyPI Package](https://pypi.org/project/remote-mcp/)
+- [Releases](https://github.com/pushpendra-tripathi/remote-mcp/releases)
+- [Changelog](https://github.com/pushpendra-tripathi/remote-mcp/blob/main/CHANGELOG.md)
+- [Security Policy](https://github.com/pushpendra-tripathi/remote-mcp/blob/main/SECURITY.md)
+- [Issues](https://github.com/pushpendra-tripathi/remote-mcp/issues)

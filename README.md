@@ -3,6 +3,7 @@
 One command to a production-ready remote MCP server — **stateless Streamable HTTP** (`/mcp`, spec `2026-07-28`), **OAuth 2.1 Resource Server** (RFC 9728 + RFC 7662 / JWKS + RFC 8707 + RFC 7519), **OpenAPI & database tool generators**, **live compliance probe (`doctor --url`)**, and **zero runtime lock-in**.
 
 [![PyPI](https://img.shields.io/pypi/v/remote-mcp)](https://pypi.org/project/remote-mcp/)
+[![Downloads](https://img.shields.io/pepy/dt/remote-mcp)](https://pepy.tech/projects/remote-mcp)
 [![Python](https://img.shields.io/pypi/pyversions/remote-mcp)](https://pypi.org/project/remote-mcp/)
 [![CI](https://github.com/pushpendra-tripathi/remote-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/pushpendra-tripathi/remote-mcp/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/pushpendra-tripathi/remote-mcp/blob/main/LICENSE)
@@ -32,6 +33,8 @@ FastMCP makes *hello world* trivial. The painful bugs show up when you deploy a 
 ## Install
 
 ```bash
+uvx remote-mcp doctor --url https://your-mcp.example.com  # zero-install live compliance probe
+
 pipx install remote-mcp              # core scaffolder
 pipx install 'remote-mcp[openapi]'   # + OpenAPI 3.x tool generator
 pipx install 'remote-mcp[db]'        # + live database schema generator
@@ -209,6 +212,7 @@ python scripts/check_surface.py
 
 ## Links
 
+- [Website](https://pushpendra-tripathi.github.io/remote-mcp/)
 - [Changelog](https://github.com/pushpendra-tripathi/remote-mcp/blob/main/CHANGELOG.md)
 - [Security Policy](https://github.com/pushpendra-tripathi/remote-mcp/blob/main/SECURITY.md)
 - [Contributing](https://github.com/pushpendra-tripathi/remote-mcp/blob/main/CONTRIBUTING.md)

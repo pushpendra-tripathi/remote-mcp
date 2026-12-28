@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 authors = [{ name = "Pushpendra Tripathi" }]
-keywords = ["mcp", "fastmcp", "remote", "oauth", "openapi", "database", "scaffold", "cli", "model-context-protocol", "ai"]
+keywords = ["mcp", "mcp-server", "fastmcp", "remote", "streamable-http", "oauth", "oauth2", "rfc9728", "openapi", "database", "security", "scaffold", "cli", "model-context-protocol", "ai"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
@@ -44,7 +44,7 @@ Repository = "https://github.com/pushpendra-tripathi/remote-mcp"
 Issues = "https://github.com/pushpendra-tripathi/remote-mcp/issues"
 Changelog = "https://github.com/pushpendra-tripathi/remote-mcp/blob/main/CHANGELOG.md"
 Releases = "https://github.com/pushpendra-tripathi/remote-mcp/releases"
-Documentation = "https://github.com/pushpendra-tripathi/remote-mcp#readme"
+Documentation = "https://pushpendra-tripathi.github.io/remote-mcp/"
 
 [project.optional-dependencies]
 openapi = [

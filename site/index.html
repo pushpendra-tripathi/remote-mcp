@@ -1,0 +1,1281 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>remote-mcp — Scaffold &amp; Audit Production Remote MCP Servers</title>
+    <meta
+      name="description"
+      content="Scaffold standalone remote MCP servers (stateless Streamable HTTP, fail-closed OAuth 2.1, OpenAPI and database generators, zero runtime dependency) or probe any live server with remote-mcp doctor --url."
+    />
+    <meta name="robots" content="index, follow" />
+    <link rel="canonical" href="https://pushpendra-tripathi.github.io/remote-mcp/" />
+    <link rel="alternate" type="text/plain" href="https://pushpendra-tripathi.github.io/remote-mcp/llms.txt" title="LLM summary" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23111110'/%3E%3Cpath d='M7 22l7-12 7 12' stroke='%23e8590c' stroke-width='3' fill='none'/%3E%3C/svg%3E"
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="remote-mcp" />
+    <meta property="og:url" content="https://pushpendra-tripathi.github.io/remote-mcp/" />
+    <meta property="og:title" content="remote-mcp — Scaffold &amp; Audit Production Remote MCP Servers" />
+    <meta
+      property="og:description"
+      content="Your MCP server works on localhost. Cute. Audit any live remote MCP server in 5s with uvx remote-mcp doctor --url, or scaffold one you actually own."
+    />
+    <meta property="og:image" content="https://pushpendra-tripathi.github.io/remote-mcp/og-image.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="remote-mcp v2.0.0 — Your MCP server works on localhost. Cute. uvx remote-mcp doctor --url" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="remote-mcp — Scaffold &amp; Audit Production Remote MCP Servers" />
+    <meta
+      name="twitter:description"
+      content="Zero-lock-in scaffolder for stateless Streamable HTTP MCP servers plus a live RFC 9728 compliance probe."
+    />
+    <meta name="twitter:image" content="https://pushpendra-tripathi.github.io/remote-mcp/og-image.png" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "SoftwareSourceCode",
+            "name": "remote-mcp",
+            "description": "Python CLI to scaffold standalone production remote MCP servers (stateless Streamable HTTP, fail-closed OAuth 2.1, OpenAPI and database generators, zero runtime dependency) and audit live servers with remote-mcp doctor --url.",
+            "codeRepository": "https://github.com/pushpendra-tripathi/remote-mcp",
+            "url": "https://pushpendra-tripathi.github.io/remote-mcp/",
+            "downloadUrl": "https://pypi.org/project/remote-mcp/",
+            "version": "2.0.0",
+            "license": "https://opensource.org/licenses/MIT",
+            "programmingLanguage": "Python",
+            "runtimePlatform": "Python 3.10+",
+            "keywords": "MCP, Model Context Protocol, FastMCP, Streamable HTTP, OAuth 2.1, RFC 9728, OpenAPI, remote MCP server",
+            "author": {
+              "@type": "Person",
+              "name": "Pushpendra Tripathi",
+              "url": "https://github.com/pushpendra-tripathi"
+            }
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "How do I test if a live remote MCP server implements RFC 9728 and fail-closed OAuth?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Run uvx remote-mcp doctor --url https://your-mcp.example.com. It uses only the Python standard library, requires no local project, and checks /health, /.well-known/oauth-protected-resource, unauthenticated POST /mcp returning HTTP 401 with WWW-Authenticate resource_metadata, and CORS denial for untrusted origins."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Does a generated server depend on remote-mcp at runtime?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "No. Generated projects have zero runtime dependency on remote-mcp and import only standard Python, Starlette, and FastMCP 4 packages. You own every line and can uninstall remote-mcp anytime."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Which OAuth 2.1 modes and identity providers are supported?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Three modes are built in: introspect (default, RFC 7662 opaque tokens with SHA-256 hashed TTL-clamped cache), jwt (JWKS signature verification enforcing RFC 7519 iss, RFC 8707 aud, and both scope and scp claims), and opt-in passthrough behind a strict 2xx probe. Env presets cover generic, auth0, clerk, cognito, and dot."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "When should I use remote-mcp instead of mounting FastMCP directly?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Use remote-mcp for greenfield standalone remote MCP servers, OpenAPI or database MCP gateways, or teams that want CI-enforced guardrails. Skip it if you already have a FastAPI or Django app and only need to mount 1-2 tools inside it, or if you only need a local stdio MCP server."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+    <style>
+      :root {
+        --bg: #f4f1ea;
+        --paper: #fffdf8;
+        --ink: #121210;
+        --ink-soft: #262622;
+        --muted: #5c5850;
+        --rule: #d5d0c5;
+        --accent: #d9480f;
+        --accent-ink: #fffaf5;
+        --ok: #15803d;
+        --bad: #dc2626;
+        --serif: ui-serif, Georgia, Cambria, "Times New Roman", serif;
+        --sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      }
+
+      * { box-sizing: border-box; }
+      html { scroll-behavior: smooth; overflow-x: hidden; }
+      body {
+        margin: 0;
+        overflow-x: hidden;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: var(--sans);
+        line-height: 1.55;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      a { color: inherit; text-decoration: none; }
+      code, pre { font-family: var(--mono); }
+
+      .wrap {
+        width: 100%;
+        max-width: 1200px;
+        margin: 0 auto;
+        padding: 0 1.25rem;
+      }
+      @media (min-width: 768px) {
+        .wrap { padding: 0 2rem; }
+      }
+
+      /* Top bar */
+      header {
+        border-bottom: 1.5px solid var(--ink);
+        background: rgba(244, 241, 234, 0.94);
+        backdrop-filter: blur(8px);
+        position: sticky;
+        top: 0;
+        z-index: 20;
+      }
+      .nav {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        height: 58px;
+        gap: 1rem;
+      }
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.6rem;
+        font-family: var(--mono);
+        font-weight: 800;
+        font-size: 0.96rem;
+        letter-spacing: -0.02em;
+        white-space: nowrap;
+      }
+      .brand-mark {
+        display: inline-block;
+        width: 14px;
+        height: 14px;
+        background: var(--accent);
+        flex-shrink: 0;
+      }
+      .ver {
+        font-size: 0.7rem;
+        font-weight: 600;
+        color: var(--muted);
+        border: 1px solid var(--rule);
+        padding: 0.08rem 0.35rem;
+        background: var(--paper);
+      }
+      .nav-links {
+        display: flex;
+        align-items: center;
+        gap: 1.25rem;
+        font-family: var(--mono);
+        font-size: 0.78rem;
+      }
+      .nav-links a { color: var(--muted); white-space: nowrap; }
+      .nav-links a:hover { color: var(--ink); }
+      .nav-cta {
+        background: var(--ink);
+        color: var(--paper) !important;
+        padding: 0.34rem 0.7rem;
+        font-weight: 600;
+      }
+      .nav-cta:hover { background: var(--accent); }
+      @media (max-width: 720px) {
+        .nav-links .anchor { display: none; }
+      }
+      @media (max-width: 400px) {
+        .ver { display: none; }
+        .nav-links { gap: 0.75rem; }
+      }
+
+      /* Asymmetric Swiss hero */
+      .hero-wrap {
+        padding: 3rem 0 3.25rem;
+      }
+      .hero-grid {
+        display: grid;
+        gap: 2.25rem;
+      }
+      .hero-grid > * { min-width: 0; }
+      @media (min-width: 960px) {
+        .hero-wrap { padding: 4.25rem 0 4.5rem; }
+        .hero-grid {
+          grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+          gap: 3.25rem;
+          align-items: center;
+        }
+      }
+
+      .eyebrow {
+        display: inline-block;
+        font-family: var(--mono);
+        font-size: 0.74rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--accent);
+        margin-bottom: 1rem;
+      }
+      h1 {
+        font-family: var(--serif);
+        font-weight: 400;
+        font-size: clamp(2.35rem, 5.2vw, 4.35rem);
+        line-height: 1.02;
+        letter-spacing: -0.03em;
+        text-wrap: balance;
+        margin: 0 0 1.25rem;
+      }
+      .hero-sub {
+        font-size: clamp(1rem, 1.6vw, 1.14rem);
+        color: var(--muted);
+        max-width: 48ch;
+        margin: 0 0 1.75rem;
+      }
+
+      a:focus-visible, button:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+
+      .cmd {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        background: var(--paper);
+        border: 1.5px solid var(--ink);
+        box-shadow: 4px 4px 0 var(--ink);
+        margin-right: 4px;
+        padding: 0.78rem 0.9rem;
+        margin-bottom: 1.35rem;
+      }
+      .cmd code {
+        flex: 1;
+        min-width: 0;
+        font-size: 0.84rem;
+        overflow-wrap: anywhere;
+      }
+      .prompt { color: var(--accent); font-weight: 800; margin-right: 0.45rem; user-select: none; }
+      .copy-btn {
+        flex-shrink: 0;
+        border: 1px solid var(--ink);
+        background: transparent;
+        color: var(--ink);
+        font-family: var(--mono);
+        font-size: 0.7rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        padding: 0.3rem 0.6rem;
+        cursor: pointer;
+      }
+      .copy-btn:hover { background: var(--ink); color: var(--paper); }
+      .copy-btn.copied { background: var(--ok); border-color: var(--ok); color: #fff; }
+      @media (max-width: 520px) {
+        .cmd { flex-direction: column; align-items: stretch; gap: 0.6rem; }
+        .cmd .copy-btn { align-self: flex-end; }
+        .cmd code { font-size: 0.78rem; }
+      }
+
+      .hero-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.75rem 1.4rem;
+        align-items: center;
+        font-family: var(--mono);
+        font-size: 0.82rem;
+      }
+      .hero-links a.link {
+        border-bottom: 1.5px solid var(--rule);
+        padding-bottom: 1px;
+        color: var(--ink-soft);
+      }
+      .hero-links a.link:hover { border-color: var(--accent); color: var(--accent); }
+      .btn-accent {
+        background: var(--accent);
+        color: var(--accent-ink);
+        padding: 0.62rem 1.15rem;
+        font-weight: 700;
+        border: 1.5px solid var(--ink);
+        box-shadow: 3px 3px 0 var(--ink);
+      }
+      .btn-accent:hover { transform: translate(1px, 1px); box-shadow: 2px 2px 0 var(--ink); }
+
+      /* Hero right-side interactive diagnostic card (inverted ink!) */
+      .diag {
+        background: var(--ink);
+        color: #f4f1ea;
+        border: 1.5px solid var(--ink);
+        box-shadow: 8px 8px 0 var(--accent);
+        margin: 0 8px 8px 0;
+      }
+      .diag-top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        padding: 0.7rem 1rem;
+        border-bottom: 1px solid #302f2b;
+        font-family: var(--mono);
+        font-size: 0.72rem;
+        color: #b7b3a8;
+      }
+      .switch {
+        display: inline-flex;
+        border: 1px solid #44423c;
+      }
+      .sw-btn {
+        background: transparent;
+        border: 0;
+        color: #a8a498;
+        font-family: var(--mono);
+        font-size: 0.7rem;
+        padding: 0.24rem 0.6rem;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+      .sw-btn.active {
+        background: #f4f1ea;
+        color: var(--ink);
+        font-weight: 700;
+      }
+      .diag-body {
+        padding: 1.15rem 1.1rem 1.25rem;
+        font-family: var(--mono);
+        font-size: 0.78rem;
+      }
+      .diag-cmd {
+        color: #9e9a8f;
+        margin-bottom: 1rem;
+        padding-bottom: 0.75rem;
+        border-bottom: 1px dashed #33322d;
+        overflow-wrap: anywhere;
+      }
+      .check-list { display: grid; gap: 0.72rem; }
+      .check {
+        display: grid;
+        gap: 0.15rem;
+      }
+      .check-row {
+        display: flex;
+        align-items: center;
+        gap: 0.55rem;
+      }
+      .tag-ok, .tag-fail {
+        font-size: 0.68rem;
+        font-weight: 800;
+        padding: 0.08rem 0.35rem;
+        letter-spacing: 0.04em;
+        flex-shrink: 0;
+      }
+      .tag-ok { background: #163b24; color: #4ade80; }
+      .tag-fail { background: #451616; color: #fca5a5; }
+      .check-name { font-weight: 700; color: #f4f1ea; }
+      .check-detail {
+        color: #b7b3a8;
+        font-size: 0.74rem;
+        padding-left: 3.15rem;
+        overflow-wrap: anywhere;
+      }
+      .diag-foot {
+        margin-top: 1rem;
+        padding-top: 0.75rem;
+        border-top: 1px solid #302f2b;
+        display: flex;
+        justify-content: space-between;
+        font-size: 0.7rem;
+        color: #9e9a8f;
+      }
+      .hidden { display: none !important; }
+
+      /* Full-bleed inverted proof band */
+      .band {
+        background: var(--ink);
+        color: #f4f1ea;
+        border-top: 1.5px solid var(--ink);
+        border-bottom: 1.5px solid var(--ink);
+      }
+      .facts {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      @media (min-width: 768px) {
+        .facts { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+      }
+      .fact {
+        padding: 1.5rem 1rem;
+        border-right: 1px solid #2e2d28;
+        border-bottom: 1px solid #2e2d28;
+      }
+      .fact:nth-child(2n) { border-right: 0; }
+      @media (min-width: 768px) {
+        .fact { border-bottom: 0; padding: 1.75rem 1.5rem; }
+        .fact:nth-child(2n) { border-right: 1px solid #2e2d28; }
+        .fact:last-child { border-right: 0; }
+        .fact:first-child { padding-left: 0; }
+      }
+      .fact-num {
+        font-family: var(--serif);
+        font-size: clamp(2rem, 4vw, 2.85rem);
+        line-height: 1;
+        color: #fff;
+        margin-bottom: 0.35rem;
+      }
+      .fact-num span { color: var(--accent); font-size: 0.65em; }
+      .fact-label {
+        font-family: var(--mono);
+        font-size: 0.74rem;
+        color: #b7b3a8;
+      }
+
+      /* Section shell */
+      section {
+        padding: 3.5rem 0;
+        border-bottom: 1px solid var(--rule);
+      }
+      @media (min-width: 900px) {
+        section { padding: 4.5rem 0; }
+      }
+      .sec-intro {
+        display: grid;
+        gap: 0.75rem 3rem;
+        margin-bottom: 2.25rem;
+      }
+      @media (min-width: 820px) {
+        .sec-intro {
+          grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
+          align-items: end;
+        }
+      }
+      h2 {
+        font-family: var(--serif);
+        font-weight: 400;
+        font-size: clamp(1.9rem, 3.8vw, 2.75rem);
+        line-height: 1.08;
+        letter-spacing: -0.025em;
+        margin: 0;
+      }
+      .sec-copy {
+        margin: 0;
+        color: var(--muted);
+        font-size: 1rem;
+        max-width: 52ch;
+      }
+
+      /* Visual request pipeline diagram */
+      .pipeline {
+        background: var(--paper);
+        border: 1.5px solid var(--ink);
+        padding: 1.5rem 1.25rem;
+      }
+      @media (min-width: 768px) {
+        .pipeline { padding: 2rem; }
+      }
+      .flow-grid {
+        display: grid;
+        gap: 0.75rem;
+      }
+      @media (min-width: 900px) {
+        .flow-grid {
+          grid-template-columns: 1fr auto 1.25fr auto 1.25fr auto 1fr;
+          align-items: stretch;
+        }
+      }
+      .node {
+        border: 1.5px solid var(--ink);
+        padding: 0.95rem 1rem;
+        background: var(--bg);
+      }
+      .node.hot {
+        background: var(--ink);
+        color: #f4f1ea;
+      }
+      .node-tag {
+        font-family: var(--mono);
+        font-size: 0.68rem;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--accent);
+        font-weight: 700;
+        margin-bottom: 0.3rem;
+      }
+      .node h3 {
+        margin: 0 0 0.25rem;
+        font-size: 0.95rem;
+        font-weight: 700;
+      }
+      .node p {
+        margin: 0;
+        font-size: 0.8rem;
+        color: var(--muted);
+      }
+      .node code {
+        font-size: 0.86em;
+        background: var(--paper);
+        border: 1px solid var(--rule);
+        padding: 0.04rem 0.25rem;
+      }
+      .node.hot p { color: #c7c2b6; }
+      .node.hot code {
+        background: #2b2a25;
+        border-color: #3f3d36;
+        color: #f4f1ea;
+      }
+      .arrow {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-family: var(--mono);
+        font-weight: 700;
+        color: var(--accent);
+        font-size: 1.15rem;
+      }
+      @media (max-width: 899px) {
+        .arrow { transform: rotate(90deg); height: 18px; }
+      }
+
+      /* 3-column grouped failure blocks */
+      .pillars {
+        display: grid;
+        gap: 0;
+        border: 1.5px solid var(--ink);
+        background: var(--paper);
+      }
+      @media (min-width: 860px) {
+        .pillars { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      }
+      .pillar {
+        padding: 1.75rem 1.5rem;
+        border-bottom: 1.5px solid var(--ink);
+      }
+      .pillar:last-child { border-bottom: 0; }
+      @media (min-width: 860px) {
+        .pillar {
+          border-bottom: 0;
+          border-right: 1.5px solid var(--ink);
+        }
+        .pillar:last-child { border-right: 0; }
+      }
+      .pillar-kicker {
+        font-family: var(--mono);
+        font-size: 0.72rem;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: var(--accent);
+        font-weight: 700;
+        margin-bottom: 0.75rem;
+      }
+      .pillar h3 {
+        font-family: var(--serif);
+        font-weight: 400;
+        font-size: 1.45rem;
+        line-height: 1.15;
+        margin: 0 0 1rem;
+      }
+      .pillar ul {
+        list-style: none;
+        padding: 0;
+        margin: 0;
+        display: grid;
+        gap: 0.85rem;
+      }
+      .pillar li {
+        font-size: 0.88rem;
+        color: var(--muted);
+        padding-top: 0.75rem;
+        border-top: 1px solid var(--rule);
+      }
+      .pillar li strong {
+        display: block;
+        color: var(--ink);
+        font-size: 0.9rem;
+        margin-bottom: 0.15rem;
+      }
+      .pillar code {
+        font-size: 0.82em;
+        color: var(--ink);
+        background: var(--bg);
+        padding: 0.06rem 0.28rem;
+        border: 1px solid var(--rule);
+      }
+
+      /* Quickstart split */
+      .start-grid {
+        display: grid;
+        gap: 2rem;
+      }
+      .start-grid > * { min-width: 0; }
+      @media (min-width: 900px) {
+        .start-grid {
+          grid-template-columns: 240px minmax(0, 1fr);
+          gap: 2.5rem;
+          align-items: start;
+        }
+      }
+      .tab-rail {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.4rem;
+      }
+      @media (min-width: 900px) {
+        .tab-rail {
+          flex-direction: column;
+          gap: 0;
+          border: 1.5px solid var(--ink);
+          background: var(--paper);
+        }
+      }
+      .tab {
+        text-align: left;
+        background: var(--paper);
+        border: 1px solid var(--ink);
+        padding: 0.55rem 0.85rem;
+        font-family: var(--mono);
+        font-size: 0.8rem;
+        color: var(--muted);
+        cursor: pointer;
+      }
+      @media (min-width: 900px) {
+        .tab {
+          border: 0;
+          border-bottom: 1px solid var(--rule);
+          padding: 0.9rem 1rem;
+        }
+        .tab:last-child { border-bottom: 0; }
+      }
+      .tab.active {
+        background: var(--ink);
+        color: #fff;
+        font-weight: 700;
+      }
+      .tab small {
+        display: none;
+        font-weight: 400;
+        font-size: 0.7rem;
+        opacity: 0.75;
+        margin-top: 0.18rem;
+      }
+      @media (min-width: 900px) {
+        .tab small { display: block; }
+      }
+
+      .code-box {
+        background: var(--ink);
+        color: #f4f1ea;
+        border: 1.5px solid var(--ink);
+        box-shadow: 5px 5px 0 var(--rule);
+        margin: 0 5px 5px 0;
+        min-width: 0;
+      }
+      .code-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0.6rem 1rem;
+        border-bottom: 1px solid #302f2b;
+        font-family: var(--mono);
+        font-size: 0.72rem;
+        color: #a8a498;
+      }
+      .code-head .copy-btn {
+        border-color: #555249;
+        color: #f4f1ea;
+      }
+      .code-head .copy-btn:hover { background: #f4f1ea; color: var(--ink); }
+      .code-box pre {
+        margin: 0;
+        padding: 1.15rem 1.2rem;
+        font-size: 0.82rem;
+        line-height: 1.75;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+      }
+
+      /* Repo & honest scope row */
+      .two-up {
+        display: grid;
+        gap: 2rem;
+      }
+      .two-up > * { min-width: 0; }
+      @media (min-width: 860px) {
+        .two-up {
+          grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+          gap: 3rem;
+          align-items: start;
+        }
+      }
+      .tree-card {
+        background: var(--paper);
+        border: 1.5px solid var(--ink);
+        min-width: 0;
+      }
+      .tree-card-head {
+        padding: 0.55rem 1rem;
+        border-bottom: 1px solid var(--rule);
+        font-family: var(--mono);
+        font-size: 0.72rem;
+        color: var(--muted);
+        display: flex;
+        justify-content: space-between;
+        gap: 1rem;
+      }
+      .tree-card pre {
+        margin: 0;
+        padding: 1rem 1.1rem;
+        font-size: 0.78rem;
+        line-height: 1.65;
+        overflow-x: auto;
+      }
+      .fit-block { display: grid; gap: 1.5rem; }
+      .fit-card {
+        padding-top: 1rem;
+        border-top: 2px solid var(--ink);
+      }
+      .fit-card.muted-top { border-top-color: var(--rule); }
+      .fit-card h3 {
+        font-family: var(--mono);
+        font-size: 0.75rem;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        margin: 0 0 0.6rem;
+        color: var(--accent);
+      }
+      .fit-card.muted-top h3 { color: var(--muted); }
+      .fit-card ul {
+        margin: 0;
+        padding-left: 1.1rem;
+        font-size: 0.92rem;
+        color: var(--ink-soft);
+      }
+      .fit-card li { margin-bottom: 0.45rem; }
+
+      /* FAQ */
+      .faq-grid {
+        display: grid;
+        gap: 1.5rem 2.5rem;
+      }
+      @media (min-width: 768px) {
+        .faq-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      }
+      .faq-item {
+        border-top: 1.5px solid var(--ink);
+        padding-top: 1rem;
+      }
+      .faq-item h3 {
+        font-family: var(--serif);
+        font-weight: 400;
+        font-size: 1.2rem;
+        line-height: 1.25;
+        margin: 0 0 0.5rem;
+      }
+      .faq-item p {
+        margin: 0;
+        font-size: 0.9rem;
+        color: var(--muted);
+      }
+      .faq-item code {
+        font-size: 0.84em;
+        color: var(--ink);
+        background: var(--paper);
+        border: 1px solid var(--rule);
+        padding: 0.04rem 0.25rem;
+      }
+
+      /* Closing CTA */
+      .cta-band {
+        padding: 3.75rem 0;
+        border-bottom: 1.5px solid var(--ink);
+      }
+      .cta-inner {
+        display: grid;
+        gap: 1.5rem 2.5rem;
+        align-items: center;
+      }
+      @media (min-width: 820px) {
+        .cta-inner {
+          grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        }
+      }
+      .cta-inner h2 { font-size: clamp(1.75rem, 3.2vw, 2.45rem); }
+      .cta-inner .cmd { margin-bottom: 0; }
+
+      footer {
+        padding: 2rem 0 2.75rem;
+        font-family: var(--mono);
+        font-size: 0.76rem;
+        color: var(--muted);
+      }
+      .foot-row {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        gap: 0.85rem 1.5rem;
+      }
+      .foot-links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.65rem 1.25rem;
+      }
+      .foot-links a:hover { color: var(--accent); }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="wrap nav">
+        <a class="brand" href="#">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span>remote-mcp</span>
+          <span class="ver">v2.0.0</span>
+        </a>
+        <nav class="nav-links" aria-label="Primary">
+          <a class="anchor" href="#pipeline">Pipeline</a>
+          <a class="anchor" href="#guards">Guards</a>
+          <a class="anchor" href="#start">Start</a>
+          <a href="https://pypi.org/project/remote-mcp/">PyPI</a>
+          <a class="nav-cta" href="https://github.com/pushpendra-tripathi/remote-mcp">GitHub</a>
+        </nav>
+      </div>
+    </header>
+
+    <main>
+      <div class="hero-wrap">
+        <div class="wrap hero-grid">
+          <div>
+            <span class="eyebrow">MCP 2026-07-28 &middot; FastMCP 4</span>
+            <h1>Your MCP server works on localhost. Cute.</h1>
+            <p class="hero-sub">
+              One CLI to audit the remote MCP server you already deployed &mdash; or scaffold a
+              standalone FastMCP 4 + Starlette project with zero runtime lock-in.
+            </p>
+            <div class="cmd">
+              <code><span class="prompt">$</span>uvx remote-mcp doctor --url https://mcp.example.com</code>
+              <button class="copy-btn" type="button" data-copy="uvx remote-mcp doctor --url https://mcp.example.com">Copy</button>
+            </div>
+            <div class="hero-links">
+              <a class="btn-accent" href="#start">Scaffold a server</a>
+              <a class="link" href="https://github.com/pushpendra-tripathi/remote-mcp">GitHub &#8599;</a>
+              <a class="link" href="https://pypi.org/project/remote-mcp/">PyPI &#8599;</a>
+              <a class="link" href="https://pepy.tech/projects/remote-mcp">Downloads &#8599;</a>
+            </div>
+          </div>
+
+          <div class="diag" aria-label="Interactive doctor --url output comparison">
+            <div class="diag-top">
+              <span>live audit</span>
+              <div class="switch" role="tablist" aria-label="Compare server">
+                <button class="sw-btn active" type="button" role="tab" data-probe="bad">naive app</button>
+                <button class="sw-btn" type="button" role="tab" data-probe="good">remote-mcp</button>
+              </div>
+            </div>
+            <div class="diag-body" data-probe-panel="bad">
+              <div class="diag-cmd">$ uvx remote-mcp doctor --url https://demo.example.com</div>
+              <div class="check-list">
+                <div class="check">
+                  <div class="check-row"><span class="tag-ok">PASS</span><span class="check-name">health</span></div>
+                  <div class="check-detail">HTTP 200 status=ok</div>
+                </div>
+                <div class="check">
+                  <div class="check-row"><span class="tag-fail">FAIL</span><span class="check-name">rfc9728_metadata</span></div>
+                  <div class="check-detail">expected HTTP 200, got 404</div>
+                </div>
+                <div class="check">
+                  <div class="check-row"><span class="tag-fail">FAIL</span><span class="check-name">mcp_auth_fail_closed</span></div>
+                  <div class="check-detail">expected HTTP 401 without Bearer token, got 200</div>
+                </div>
+                <div class="check">
+                  <div class="check-row"><span class="tag-fail">FAIL</span><span class="check-name">cors_origin_denied</span></div>
+                  <div class="check-detail">untrusted origin allowed (Access-Control-Allow-Origin: '*')</div>
+                </div>
+              </div>
+              <div class="diag-foot"><span>exit 1</span><span>3 issues found</span></div>
+            </div>
+            <div class="diag-body hidden" data-probe-panel="good">
+              <div class="diag-cmd">$ uvx remote-mcp doctor --url https://mcp.example.com</div>
+              <div class="check-list">
+                <div class="check">
+                  <div class="check-row"><span class="tag-ok">PASS</span><span class="check-name">health</span></div>
+                  <div class="check-detail">HTTP 200 status=ok (0.1.0)</div>
+                </div>
+                <div class="check">
+                  <div class="check-row"><span class="tag-ok">PASS</span><span class="check-name">rfc9728_metadata</span></div>
+                  <div class="check-detail">resource=https://mcp.example.com/mcp scopes=2</div>
+                </div>
+                <div class="check">
+                  <div class="check-row"><span class="tag-ok">PASS</span><span class="check-name">mcp_auth_fail_closed</span></div>
+                  <div class="check-detail">HTTP 401 Bearer resource_metadata=".../.well-known/oauth-protected-resource"</div>
+                </div>
+                <div class="check">
+                  <div class="check-row"><span class="tag-ok">PASS</span><span class="check-name">cors_origin_denied</span></div>
+                  <div class="check-detail">HTTP 400, untrusted origin not allowed</div>
+                </div>
+              </div>
+              <div class="diag-foot"><span>exit 0</span><span>ready for prod</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="band">
+        <div class="wrap facts">
+          <div class="fact">
+            <div class="fact-num">0</div>
+            <div class="fact-label">runtime dep on remote-mcp</div>
+          </div>
+          <div class="fact">
+            <div class="fact-num">4</div>
+            <div class="fact-label">live checks in doctor --url</div>
+          </div>
+          <div class="fact">
+            <div class="fact-num">3</div>
+            <div class="fact-label">OAuth 2.1 RS modes</div>
+          </div>
+          <div class="fact">
+            <div class="fact-num">0<span> B</span></div>
+            <div class="fact-label">written inside /app</div>
+          </div>
+        </div>
+      </div>
+
+      <section id="pipeline">
+        <div class="wrap">
+          <div class="sec-intro">
+            <h2>Every request passes the boring checks first.</h2>
+            <p class="sec-copy">
+              Instead of trusting every tool author to remember auth, scopes, write safety, retries,
+              and error scrubbing, the generated server puts them on the path once.
+            </p>
+          </div>
+          <div class="pipeline" aria-label="Request flow diagram">
+            <div class="flow-grid">
+              <div class="node">
+                <div class="node-tag">Caller</div>
+                <h3>MCP Client</h3>
+                <p>Claude, Cursor, Inspector, or any Streamable HTTP client.</p>
+              </div>
+              <div class="arrow" aria-hidden="true">&rarr;</div>
+              <div class="node hot">
+                <div class="node-tag">Edge &middot; /mcp</div>
+                <h3>Auth &amp; CORS</h3>
+                <p>Deny unknown origins. Verify Bearer (401/503). Emit RFC 9728 header.</p>
+              </div>
+              <div class="arrow" aria-hidden="true">&rarr;</div>
+              <div class="node hot">
+                <div class="node-tag">Tool Guard</div>
+                <h3>Scopes &amp; Writes</h3>
+                <p>Check <code>surface.jsonl</code> scope, <code>ALLOW_WRITES=false</code>, sanitize errors.</p>
+              </div>
+              <div class="arrow" aria-hidden="true">&rarr;</div>
+              <div class="node">
+                <div class="node-tag">Backend</div>
+                <h3>API / SQL</h3>
+                <p>Idempotent retries only. Allowlisted SQL, exact <code>has_more</code>.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="guards">
+        <div class="wrap">
+          <div class="sec-intro">
+            <h2>What you stop debugging at 2 a.m.</h2>
+            <p class="sec-copy">
+              Grouped by the three places remote MCP servers actually fail once they leave your laptop.
+            </p>
+          </div>
+          <div class="pillars">
+            <div class="pillar">
+              <div class="pillar-kicker">Auth &amp; Access</div>
+              <h3>Closed by default, even when broken.</h3>
+              <ul>
+                <li>
+                  <strong>401 vs 503 distinction</strong>
+                  Invalid tokens return <code>401</code> with RFC 9728 metadata. IdP or JWKS outages return <code>503</code> instead of lying.
+                </li>
+                <li>
+                  <strong>Real IdP tokens</strong>
+                  RFC 7662 <code>introspect</code> default (SHA-256 cache keys, TTL clamped to <code>exp</code>) plus <code>jwt</code> with <code>scope</code> and <code>scp</code> claims.
+                </li>
+                <li>
+                  <strong>Write kill-switch</strong>
+                  Mutations stay off behind <code>ALLOW_WRITES=false</code> with MCP <code>ToolAnnotations</code> generated from <code>surface.jsonl</code>.
+                </li>
+              </ul>
+            </div>
+            <div class="pillar">
+              <div class="pillar-kicker">Traffic &amp; Errors</div>
+              <h3>Predictable when upstream stalls.</h3>
+              <ul>
+                <li>
+                  <strong>No duplicate mutations</strong>
+                  Only <code>GET</code> and <code>PUT</code> retry. <code>POST</code>, <code>PATCH</code>, and <code>DELETE</code> never retry unless <code>idempotent=True</code>.
+                </li>
+                <li>
+                  <strong>Zero error body leaks</strong>
+                  Typed errors split <code>public_message</code> from <code>internal_detail</code> and return clean <code>isError: true</code> results.
+                </li>
+                <li>
+                  <strong>Multi-worker safe</strong>
+                  Stateless Streamable HTTP runs with <code>WORKERS=2+</code> behind load balancers. JSON logs go to <code>stdout</code>.
+                </li>
+              </ul>
+            </div>
+            <div class="pillar">
+              <div class="pillar-kicker">Code &amp; Data</div>
+              <h3>Enforced by CI, not memory.</h3>
+              <ul>
+                <li>
+                  <strong>No raw <code>run_sql</code></strong>
+                  Database generator emits allowlisted parameterized SQL, atomic batch updates, and exact <code>has_more</code> via <code>limit + 1</code>.
+                </li>
+                <li>
+                  <strong>Single env warehouse</strong>
+                  <code>scripts/check_env.py</code> catches stray <code>os.environ</code> reads anywhere outside <code>env.py</code>.
+                </li>
+                <li>
+                  <strong>Drift protection</strong>
+                  <code>import-linter</code>, <code>check_surface.py</code>, and <code>sources.lock.json</code> catch edits from humans and coding agents alike.
+                </li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="start">
+        <div class="wrap">
+          <div class="sec-intro">
+            <h2>Pick where you're starting.</h2>
+            <p class="sec-copy">
+              Audit a running endpoint right now, scaffold a clean service, or generate verticals from
+              an OpenAPI spec or live database schema.
+            </p>
+          </div>
+          <div class="start-grid">
+            <div class="tab-rail" role="tablist" aria-label="Usage workflows">
+              <button class="tab active" type="button" role="tab" data-tab="core">
+                New server<small>FastMCP 4 + OAuth 2.1</small>
+              </button>
+              <button class="tab" type="button" role="tab" data-tab="openapi">
+                From OpenAPI<small>3.x spec to verticals</small>
+              </button>
+              <button class="tab" type="button" role="tab" data-tab="database">
+                From database<small>SQLite, Postgres, MySQL</small>
+              </button>
+              <button class="tab" type="button" role="tab" data-tab="probe">
+                Live probe<small>Zero install, any URL</small>
+              </button>
+            </div>
+
+            <div>
+              <div class="code-box" data-panel="core">
+                <div class="code-head">
+                  <span>shell</span>
+                  <button class="copy-btn" type="button">Copy</button>
+                </div>
+                <pre>pipx install remote-mcp
+remote-mcp new my-server --yes --auth-mode introspect --oauth dot
+cd my-server
+python -m venv .venv &amp;&amp; source .venv/bin/activate
+pip install -e ".[dev]"
+cp env.example .env
+uvicorn asgi:application --reload --port 8001 --lifespan on</pre>
+              </div>
+              <div class="code-box hidden" data-panel="openapi">
+                <div class="code-head">
+                  <span>openapi 3.x</span>
+                  <button class="copy-btn" type="button">Copy</button>
+                </div>
+                <pre>pipx install 'remote-mcp[openapi]'
+remote-mcp add openapi ./openapi.yaml --tag orders --yes
+# Emits co-located api.py / mcp.py, registers surface.jsonl &amp; import-linter.
+# Mutations default to write scope behind ALLOW_WRITES=false.</pre>
+              </div>
+              <div class="code-box hidden" data-panel="database">
+                <div class="code-head">
+                  <span>sqlite / postgresql / mysql</span>
+                  <button class="copy-btn" type="button">Copy</button>
+                </div>
+                <pre>pipx install 'remote-mcp[db]'
+remote-mcp add database "postgresql://user:pass@host/db" --include "orders,invoices" --yes
+# Opt in to writes explicitly (still gated by ALLOW_WRITES=false):
+remote-mcp add database "sqlite:///shop.db" --include orders --allow-write orders:insert --yes</pre>
+              </div>
+              <div class="code-box hidden" data-panel="probe">
+                <div class="code-head">
+                  <span>stdlib-only probe</span>
+                  <button class="copy-btn" type="button">Copy</button>
+                </div>
+                <pre># Works against any deployed remote MCP server
+uvx remote-mcp doctor --url https://mcp.example.com
+
+# Machine-readable JSON for CI pipelines
+uvx remote-mcp doctor --url https://mcp.example.com --json</pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <div class="wrap two-up">
+          <div class="tree-card">
+            <div class="tree-card-head">
+              <span>my-server/</span>
+              <span>uninstall remote-mcp anytime</span>
+            </div>
+            <pre>src/my_server/
+├── __init__.py       # single load_repo_env()
+├── env.py            # single env warehouse
+├── errors.py         # public vs internal detail
+├── surface.jsonl     # capability catalog
+├── lib/              # auth, http, schema, telemetry
+├── example/          # lib.py -&gt; api.py -&gt; mcp.py
+├── server/           # /mcp, /health, RFC 9728
+└── templates/        # packaged landing page
+scripts/
+├── check_env.py      # AST env-leak check
+└── check_surface.py  # catalog &amp; scope check
+tests/
+Dockerfile            # non-root, read-only FS
+docker-compose.yml    # tmpfs /tmp, workers=2
+fly.toml · render.yaml · server.json
+pyproject.toml        # FastMCP 4, Ruff, import-linter</pre>
+          </div>
+
+          <div class="fit-block">
+            <div class="fit-card">
+              <h3>Good fit</h3>
+              <ul>
+                <li>Greenfield standalone remote MCP servers behind OAuth 2.1.</li>
+                <li>Wrapping an existing REST API or SQL database safely.</li>
+                <li>Teams (or coding agents) who want CI to catch drift automatically.</li>
+              </ul>
+            </div>
+            <div class="fit-card muted-top">
+              <h3>Skip it</h3>
+              <ul>
+                <li>You already have a FastAPI or Django app and only need 1&ndash;2 tools inside it.</li>
+                <li>You only need a local <code>stdio</code> MCP server for personal scripts.</li>
+              </ul>
+            </div>
+            <div class="fit-card muted-top">
+              <h3>IdP presets included</h3>
+              <ul>
+                <li><code>generic</code>, <code>auth0</code>, <code>clerk</code>, <code>cognito</code>, and <code>dot</code> &mdash; tested on Python 3.10&ndash;3.13, macOS, Linux, Windows, and read-only Docker.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="faq">
+        <div class="wrap">
+          <div class="sec-intro">
+            <h2>Common questions.</h2>
+            <p class="sec-copy">Direct answers for humans and search engines.</p>
+          </div>
+          <div class="faq-grid">
+            <div class="faq-item">
+              <h3>How do I test if a live remote MCP server implements RFC 9728 and fail-closed OAuth?</h3>
+              <p>Run <code>uvx remote-mcp doctor --url https://your-mcp.example.com</code>. It uses only the Python standard library, requires no local project, and checks <code>/health</code>, <code>/.well-known/oauth-protected-resource</code>, unauthenticated <code>POST /mcp</code> returning HTTP 401 with <code>WWW-Authenticate resource_metadata</code>, and CORS denial for untrusted origins.</p>
+            </div>
+            <div class="faq-item">
+              <h3>Does a generated server depend on remote-mcp at runtime?</h3>
+              <p>No. Generated projects have zero runtime dependency on <code>remote-mcp</code> and import only standard Python, Starlette, and FastMCP 4 packages. You own every line and can uninstall <code>remote-mcp</code> anytime.</p>
+            </div>
+            <div class="faq-item">
+              <h3>Which OAuth 2.1 modes and identity providers are supported?</h3>
+              <p>Three modes are built in: <code>introspect</code> (default, RFC 7662 opaque tokens with SHA-256 hashed TTL-clamped cache), <code>jwt</code> (JWKS signature verification enforcing RFC 7519 <code>iss</code>, RFC 8707 <code>aud</code>, and both <code>scope</code> and <code>scp</code> claims), and opt-in <code>passthrough</code> behind a strict 2xx probe. Env presets cover <code>generic</code>, <code>auth0</code>, <code>clerk</code>, <code>cognito</code>, and <code>dot</code>.</p>
+            </div>
+            <div class="faq-item">
+              <h3>When should I use remote-mcp instead of mounting FastMCP directly?</h3>
+              <p>Use <code>remote-mcp</code> for greenfield standalone remote MCP servers, OpenAPI or database MCP gateways, or teams that want CI-enforced guardrails. Skip it if you already have a FastAPI or Django app and only need to mount 1&ndash;2 tools inside it, or if you only need a local <code>stdio</code> MCP server.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <div class="cta-band">
+        <div class="wrap cta-inner">
+          <h2>Check what you already deployed.</h2>
+          <div class="cmd">
+            <code><span class="prompt">$</span>uvx remote-mcp doctor --url https://mcp.example.com</code>
+            <button class="copy-btn" type="button" data-copy="uvx remote-mcp doctor --url https://mcp.example.com">Copy</button>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <footer>
+      <div class="wrap foot-row">
+        <div>Pushpendra Tripathi &middot; MIT License</div>
+        <div class="foot-links">
+          <a href="https://github.com/pushpendra-tripathi/remote-mcp">GitHub</a>
+          <a href="https://pypi.org/project/remote-mcp/">PyPI</a>
+          <a href="https://github.com/pushpendra-tripathi/remote-mcp/releases">Releases</a>
+          <a href="https://github.com/pushpendra-tripathi/remote-mcp/blob/main/CHANGELOG.md">Changelog</a>
+          <a href="https://github.com/pushpendra-tripathi/remote-mcp/blob/main/SECURITY.md">Security</a>
+          <a href="https://github.com/pushpendra-tripathi/remote-mcp/issues">Issues</a>
+          <a href="./llms.txt">llms.txt</a>
+        </div>
+      </div>
+    </footer>
+
+    <script>
+      function markCopied(btn) {
+        const orig = btn.textContent;
+        btn.textContent = "Copied";
+        btn.classList.add("copied");
+        setTimeout(() => {
+          btn.textContent = orig;
+          btn.classList.remove("copied");
+        }, 1500);
+      }
+
+      document.querySelectorAll(".copy-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const box = btn.closest(".code-box");
+          const text = btn.dataset.copy || box.querySelector("pre").innerText;
+          navigator.clipboard.writeText(text.trim()).then(() => markCopied(btn));
+        });
+      });
+
+      const tabs = document.querySelectorAll(".tab");
+      const panels = document.querySelectorAll(".code-box[data-panel]");
+      tabs.forEach((tab) => {
+        tab.addEventListener("click", () => {
+          const target = tab.dataset.tab;
+          tabs.forEach((t) => t.classList.toggle("active", t === tab));
+          panels.forEach((p) => p.classList.toggle("hidden", p.dataset.panel !== target));
+        });
+      });
+
+      const swBtns = document.querySelectorAll(".sw-btn");
+      const probePanels = document.querySelectorAll(".diag-body[data-probe-panel]");
+      swBtns.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const target = btn.dataset.probe;
+          swBtns.forEach((b) => b.classList.toggle("active", b === btn));
+          probePanels.forEach((p) => p.classList.toggle("hidden", p.dataset.probePanel !== target));
+        });
+      });
+    </script>
+  </body>
+</html>
