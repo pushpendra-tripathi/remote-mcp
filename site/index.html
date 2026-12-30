@@ -23,12 +23,12 @@
     <meta property="og:title" content="remote-mcp — Scaffold &amp; Audit Production Remote MCP Servers" />
     <meta
       property="og:description"
-      content="Your MCP server works on localhost. Cute. Audit any live remote MCP server in 5s with uvx remote-mcp doctor --url, or scaffold one you actually own."
+      content="Scaffold stateless Streamable HTTP MCP servers with fail-closed OAuth 2.1 and zero runtime lock-in, or audit any live endpoint with uvx remote-mcp doctor --url."
     />
     <meta property="og:image" content="https://pushpendra-tripathi.github.io/remote-mcp/og-image.png" />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="remote-mcp v2.0.0 — Your MCP server works on localhost. Cute. uvx remote-mcp doctor --url" />
+    <meta property="og:image:alt" content="remote-mcp v2.0.0 — Production-ready remote MCP servers, without runtime lock-in" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="remote-mcp — Scaffold &amp; Audit Production Remote MCP Servers" />
     <meta
@@ -90,7 +90,7 @@
                 "name": "When should I use remote-mcp instead of mounting FastMCP directly?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Use remote-mcp for greenfield standalone remote MCP servers, OpenAPI or database MCP gateways, or teams that want CI-enforced guardrails. Skip it if you already have a FastAPI or Django app and only need to mount 1-2 tools inside it, or if you only need a local stdio MCP server."
+                  "text": "Use remote-mcp for greenfield standalone remote MCP servers, OpenAPI or database MCP gateways, or teams that want CI-enforced guardrails. Mount FastMCP directly instead if you already operate a FastAPI or Django app and only need 1-2 tools inside it, or if you only need a local stdio MCP server."
                 }
               }
             ]
@@ -858,18 +858,19 @@
       <div class="hero-wrap">
         <div class="wrap hero-grid">
           <div>
-            <span class="eyebrow">MCP 2026-07-28 &middot; FastMCP 4</span>
-            <h1>Your MCP server works on localhost. Cute.</h1>
+            <span class="eyebrow">MCP 2026-07-28 &middot; FastMCP 4 &middot; Python 3.10+</span>
+            <h1>Production-ready remote MCP servers, without runtime lock-in.</h1>
             <p class="hero-sub">
-              One CLI to audit the remote MCP server you already deployed &mdash; or scaffold a
-              standalone FastMCP 4 + Starlette project with zero runtime lock-in.
+              Scaffold stateless Streamable HTTP servers with fail-closed OAuth 2.1, OpenAPI and
+              database generators, and CI-enforced guardrails &mdash; or audit any live endpoint
+              with a single command.
             </p>
             <div class="cmd">
               <code><span class="prompt">$</span>uvx remote-mcp doctor --url https://mcp.example.com</code>
               <button class="copy-btn" type="button" data-copy="uvx remote-mcp doctor --url https://mcp.example.com">Copy</button>
             </div>
             <div class="hero-links">
-              <a class="btn-accent" href="#start">Scaffold a server</a>
+              <a class="btn-accent" href="#start">Get started</a>
               <a class="link" href="https://github.com/pushpendra-tripathi/remote-mcp">GitHub &#8599;</a>
               <a class="link" href="https://pypi.org/project/remote-mcp/">PyPI &#8599;</a>
               <a class="link" href="https://pepy.tech/projects/remote-mcp">Downloads &#8599;</a>
@@ -878,14 +879,14 @@
 
           <div class="diag" aria-label="Interactive doctor --url output comparison">
             <div class="diag-top">
-              <span>live audit</span>
+              <span>Compliance probe</span>
               <div class="switch" role="tablist" aria-label="Compare server">
-                <button class="sw-btn active" type="button" role="tab" data-probe="bad">naive app</button>
+                <button class="sw-btn active" type="button" role="tab" data-probe="bad">Unconfigured</button>
                 <button class="sw-btn" type="button" role="tab" data-probe="good">remote-mcp</button>
               </div>
             </div>
             <div class="diag-body" data-probe-panel="bad">
-              <div class="diag-cmd">$ uvx remote-mcp doctor --url https://demo.example.com</div>
+              <div class="diag-cmd">$ uvx remote-mcp doctor --url https://example.com</div>
               <div class="check-list">
                 <div class="check">
                   <div class="check-row"><span class="tag-ok">PASS</span><span class="check-name">health</span></div>
@@ -936,11 +937,11 @@
         <div class="wrap facts">
           <div class="fact">
             <div class="fact-num">0</div>
-            <div class="fact-label">runtime dep on remote-mcp</div>
+            <div class="fact-label">runtime dependencies</div>
           </div>
           <div class="fact">
             <div class="fact-num">4</div>
-            <div class="fact-label">live checks in doctor --url</div>
+            <div class="fact-label">live compliance checks</div>
           </div>
           <div class="fact">
             <div class="fact-num">3</div>
@@ -956,10 +957,10 @@
       <section id="pipeline">
         <div class="wrap">
           <div class="sec-intro">
-            <h2>Every request passes the boring checks first.</h2>
+            <h2>Defense in depth on every request.</h2>
             <p class="sec-copy">
-              Instead of trusting every tool author to remember auth, scopes, write safety, retries,
-              and error scrubbing, the generated server puts them on the path once.
+              Authentication, authorization, write gating, retry policy, and error redaction run
+              once in shared middleware and adapters rather than per tool implementation.
             </p>
           </div>
           <div class="pipeline" aria-label="Request flow diagram">
@@ -995,63 +996,64 @@
       <section id="guards">
         <div class="wrap">
           <div class="sec-intro">
-            <h2>What you stop debugging at 2 a.m.</h2>
+            <h2>Production defaults built in.</h2>
             <p class="sec-copy">
-              Grouped by the three places remote MCP servers actually fail once they leave your laptop.
+              Consistent guarantees across authentication, upstream reliability, and repository
+              verification.
             </p>
           </div>
           <div class="pillars">
             <div class="pillar">
               <div class="pillar-kicker">Auth &amp; Access</div>
-              <h3>Closed by default, even when broken.</h3>
+              <h3>Fail-closed by default.</h3>
               <ul>
                 <li>
-                  <strong>401 vs 503 distinction</strong>
-                  Invalid tokens return <code>401</code> with RFC 9728 metadata. IdP or JWKS outages return <code>503</code> instead of lying.
+                  <strong>401 vs 503 separation</strong>
+                  Invalid tokens return <code>401</code> with RFC 9728 metadata. Verifier or JWKS outages return <code>503</code> instead of misreporting auth failure.
                 </li>
                 <li>
-                  <strong>Real IdP tokens</strong>
+                  <strong>Standards-compliant tokens</strong>
                   RFC 7662 <code>introspect</code> default (SHA-256 cache keys, TTL clamped to <code>exp</code>) plus <code>jwt</code> with <code>scope</code> and <code>scp</code> claims.
                 </li>
                 <li>
-                  <strong>Write kill-switch</strong>
-                  Mutations stay off behind <code>ALLOW_WRITES=false</code> with MCP <code>ToolAnnotations</code> generated from <code>surface.jsonl</code>.
+                  <strong>Write-operation gating</strong>
+                  Mutations remain disabled behind <code>ALLOW_WRITES=false</code> with MCP <code>ToolAnnotations</code> derived from <code>surface.jsonl</code>.
                 </li>
               </ul>
             </div>
             <div class="pillar">
-              <div class="pillar-kicker">Traffic &amp; Errors</div>
-              <h3>Predictable when upstream stalls.</h3>
+              <div class="pillar-kicker">Reliability &amp; Errors</div>
+              <h3>Safe retries and clean errors.</h3>
               <ul>
                 <li>
-                  <strong>No duplicate mutations</strong>
-                  Only <code>GET</code> and <code>PUT</code> retry. <code>POST</code>, <code>PATCH</code>, and <code>DELETE</code> never retry unless <code>idempotent=True</code>.
+                  <strong>Idempotency-safe HTTP</strong>
+                  Only <code>GET</code> and <code>PUT</code> retry transient failures. <code>POST</code>, <code>PATCH</code>, and <code>DELETE</code> do not retry unless <code>idempotent=True</code>.
                 </li>
                 <li>
-                  <strong>Zero error body leaks</strong>
-                  Typed errors split <code>public_message</code> from <code>internal_detail</code> and return clean <code>isError: true</code> results.
+                  <strong>Redacted error boundaries</strong>
+                  Typed errors separate <code>public_message</code> from <code>internal_detail</code> and return structured <code>isError: true</code> responses.
                 </li>
                 <li>
-                  <strong>Multi-worker safe</strong>
-                  Stateless Streamable HTTP runs with <code>WORKERS=2+</code> behind load balancers. JSON logs go to <code>stdout</code>.
+                  <strong>Multi-worker ready</strong>
+                  Stateless Streamable HTTP runs with <code>WORKERS=2+</code> behind load balancers. Structured JSON logs emit to <code>stdout</code>.
                 </li>
               </ul>
             </div>
             <div class="pillar">
               <div class="pillar-kicker">Code &amp; Data</div>
-              <h3>Enforced by CI, not memory.</h3>
+              <h3>Enforced in CI.</h3>
               <ul>
                 <li>
-                  <strong>No raw <code>run_sql</code></strong>
-                  Database generator emits allowlisted parameterized SQL, atomic batch updates, and exact <code>has_more</code> via <code>limit + 1</code>.
+                  <strong>Parameterized SQL only</strong>
+                  Database generator emits allowlisted queries, atomic batch updates, and exact <code>has_more</code> via <code>limit + 1</code> &mdash; no generic <code>run_sql</code> tool.
                 </li>
                 <li>
-                  <strong>Single env warehouse</strong>
-                  <code>scripts/check_env.py</code> catches stray <code>os.environ</code> reads anywhere outside <code>env.py</code>.
+                  <strong>Single environment module</strong>
+                  <code>scripts/check_env.py</code> flags stray <code>os.environ</code> access anywhere outside <code>env.py</code>.
                 </li>
                 <li>
-                  <strong>Drift protection</strong>
-                  <code>import-linter</code>, <code>check_surface.py</code>, and <code>sources.lock.json</code> catch edits from humans and coding agents alike.
+                  <strong>Automated drift checks</strong>
+                  <code>import-linter</code>, <code>check_surface.py</code>, and <code>sources.lock.json</code> catch boundary and schema drift automatically.
                 </li>
               </ul>
             </div>
@@ -1062,10 +1064,10 @@
       <section id="start">
         <div class="wrap">
           <div class="sec-intro">
-            <h2>Pick where you're starting.</h2>
+            <h2>Get started.</h2>
             <p class="sec-copy">
-              Audit a running endpoint right now, scaffold a clean service, or generate verticals from
-              an OpenAPI spec or live database schema.
+              Audit an existing deployment, scaffold a new service, or generate verticals from an
+              OpenAPI 3.x specification or live database schema.
             </p>
           </div>
           <div class="start-grid">
@@ -1162,24 +1164,24 @@ pyproject.toml        # FastMCP 4, Ruff, import-linter</pre>
 
           <div class="fit-block">
             <div class="fit-card">
-              <h3>Good fit</h3>
+              <h3>Recommended for</h3>
               <ul>
                 <li>Greenfield standalone remote MCP servers behind OAuth 2.1.</li>
-                <li>Wrapping an existing REST API or SQL database safely.</li>
-                <li>Teams (or coding agents) who want CI to catch drift automatically.</li>
+                <li>Wrapping an existing REST API or SQL database with strict allowlists.</li>
+                <li>Teams that want CI-enforced architecture and environment invariants.</li>
               </ul>
             </div>
             <div class="fit-card muted-top">
-              <h3>Skip it</h3>
+              <h3>When not to use it</h3>
               <ul>
-                <li>You already have a FastAPI or Django app and only need 1&ndash;2 tools inside it.</li>
+                <li>You already operate a FastAPI or Django service and only need 1&ndash;2 tools inside it.</li>
                 <li>You only need a local <code>stdio</code> MCP server for personal scripts.</li>
               </ul>
             </div>
             <div class="fit-card muted-top">
-              <h3>IdP presets included</h3>
+              <h3>Identity provider presets</h3>
               <ul>
-                <li><code>generic</code>, <code>auth0</code>, <code>clerk</code>, <code>cognito</code>, and <code>dot</code> &mdash; tested on Python 3.10&ndash;3.13, macOS, Linux, Windows, and read-only Docker.</li>
+                <li><code>generic</code>, <code>auth0</code>, <code>clerk</code>, <code>cognito</code>, and <code>dot</code> &mdash; verified on Python 3.10&ndash;3.13, macOS, Linux, Windows, and read-only Docker.</li>
               </ul>
             </div>
           </div>
@@ -1189,8 +1191,8 @@ pyproject.toml        # FastMCP 4, Ruff, import-linter</pre>
       <section id="faq">
         <div class="wrap">
           <div class="sec-intro">
-            <h2>Common questions.</h2>
-            <p class="sec-copy">Direct answers for humans and search engines.</p>
+            <h2>Frequently asked questions.</h2>
+            <p class="sec-copy">Key details on compliance checks, ownership, authentication, and scope.</p>
           </div>
           <div class="faq-grid">
             <div class="faq-item">
@@ -1207,7 +1209,7 @@ pyproject.toml        # FastMCP 4, Ruff, import-linter</pre>
             </div>
             <div class="faq-item">
               <h3>When should I use remote-mcp instead of mounting FastMCP directly?</h3>
-              <p>Use <code>remote-mcp</code> for greenfield standalone remote MCP servers, OpenAPI or database MCP gateways, or teams that want CI-enforced guardrails. Skip it if you already have a FastAPI or Django app and only need to mount 1&ndash;2 tools inside it, or if you only need a local <code>stdio</code> MCP server.</p>
+              <p>Use <code>remote-mcp</code> for greenfield standalone remote MCP servers, OpenAPI or database MCP gateways, or teams that want CI-enforced guardrails. Mount FastMCP directly instead if you already operate a FastAPI or Django app and only need 1&ndash;2 tools inside it, or if you only need a local <code>stdio</code> MCP server.</p>
             </div>
           </div>
         </div>
@@ -1215,7 +1217,7 @@ pyproject.toml        # FastMCP 4, Ruff, import-linter</pre>
 
       <div class="cta-band">
         <div class="wrap cta-inner">
-          <h2>Check what you already deployed.</h2>
+          <h2>Verify a live MCP deployment.</h2>
           <div class="cmd">
             <code><span class="prompt">$</span>uvx remote-mcp doctor --url https://mcp.example.com</code>
             <button class="copy-btn" type="button" data-copy="uvx remote-mcp doctor --url https://mcp.example.com">Copy</button>
